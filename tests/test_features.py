@@ -1,0 +1,59 @@
+import pandas as pd
+
+from bikecast import features
+
+from .conftest import synthetic_counts, synthetic_weather
+
+
+def rows_at(*stamps, site=1):
+    utc = [pd.Timestamp(s) for s in stamps]
+    utc = [t.tz_localize("UTC") if t.tzinfo is None else t for t in utc]
+    return pd.DataFrame({"site_id": site, "timestamp": utc})
+
+
+def test_calendar_uses_local_time_and_baden_wurttemberg_holidays():
+    df = features.add_calendar(rows_at(
+        "2026-10-03 06:00",   # Day of German Unity, 08:00 local
+        "2026-01-06 12:00",   # Epiphany, a holiday in BW but not in Berlin
+        "2026-10-05 06:00",   # ordinary Monday
+    ))
+
+    assert df["hour"].tolist() == [8, 13, 8]
+    assert df["is_holiday"].tolist() == [1, 1, 0]
+    assert df["is_christmas_break"].tolist() == [0, 1, 0]
+
+
+def test_lags_only_look_back_far_enough():
+    counts = synthetic_counts()
+    target = pd.Timestamp("2026-06-30 08:00", tz="UTC")
+    df = features.add_lags(rows_at(target), counts)
+
+    def actual(hours):
+        hit = counts[(counts["site_id"] == 1)
+                     & (counts["timestamp"] == target - pd.Timedelta(hours=hours))]
+        return hit["count"].iloc[0]
+
+    assert df["lag_96"].iloc[0] == actual(96)
+    assert df["lag_168"].iloc[0] == actual(168)
+    expected_mean = sum(actual(h) for h in (168, 336, 504, 672)) / 4
+    assert df["mean_4w"].iloc[0] == expected_mean
+
+
+def test_no_feature_uses_counts_from_the_last_four_days():
+    counts = synthetic_counts()
+    target = pd.Timestamp("2026-06-30 08:00", tz="UTC")
+    recent = counts["timestamp"] > target - pd.Timedelta(hours=features.MIN_LAG_HOURS)
+    weather = synthetic_weather()
+
+    full = features.build(rows_at(target), counts, weather)
+    without_recent = features.build(rows_at(target), counts[~recent], weather)
+
+    pd.testing.assert_frame_equal(full, without_recent)
+
+
+def test_build_has_every_model_feature():
+    counts = synthetic_counts()
+    df = features.build(rows_at("2026-06-30 08:00"), counts, synthetic_weather(), sites=[1, 2])
+
+    assert set(features.FEATURES) <= set(df.columns)
+    assert list(df["site_id"].cat.categories) == [1, 2]
