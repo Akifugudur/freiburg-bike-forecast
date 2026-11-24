@@ -14,15 +14,31 @@ The model was tested on the most recent four months of data (6 July – 2 Novemb
 |---|---:|---:|
 | Same hour last week | 18.6 % | 13.2 % |
 | Mean of the same hour over the last 4 weeks | 21.5 % | 17.4 % |
-| **LightGBM** | **12.3 %** | **7.1 %** |
+| **LightGBM** | **11.8 %** | **6.6 %** |
 
 WAPE is the total absolute error divided by the total number of bikes. It does not blow up at night when counts are close to zero, which plain percentage error does.
 
-- The model is better than "same hour last week" at every station. For example, at Wiwilibrücke, the busiest station with about 450 bikes an hour on average, the hourly error is 8.9 % against 15.4 %.
-- Rainy hours are harder: 22.6 % hourly error, against 12.0 % for dry hours.
-- The quieter stations on the edge of the city are the least accurate (20–33 %). Their counts are small, so random variation weighs more, and most of them have only been counting since December 2025.
+- The model is better than "same hour last week" at every station. For example, at Wiwilibrücke, the busiest station with about 450 bikes an hour on average, the hourly error is 8.7 % against 15.4 %.
+- Rainy hours are harder: 22.4 % hourly error, against 11.4 % for dry hours.
+- The quieter stations on the edge of the city are the least accurate (20–32 %). Their counts are small, so random variation weighs more, and most of them have only been counting since December 2025.
 
 These numbers use measured weather, so they are an upper bound. In real use the model gets a weather *forecast*. The forecast log measures that case, and the map page shows its error next to the test results.
+
+### What each feature group adds
+
+To measure what each group of features contributes, the model is retrained without that group and tested on the same four months:
+
+| Model | Hourly WAPE | During school holidays |
+|---|---:|---:|
+| All features | **11.8 %** | **12.7 %** |
+| without school holidays | 12.3 % | 13.4 % |
+| without public holidays and Christmas | 12.1 % | 13.0 % |
+| without weather | 15.7 % | 15.9 % |
+
+- **Weather matters most.** Without it, the error rises by a third.
+- **School holidays** were the last feature added. They lower the error from 12.3 % to 11.8 % overall, and during the holidays themselves from 13.4 % to 12.7 %. The test period includes the summer holidays and the autumn break, so the effect is measured on real holidays.
+
+`bikecast train` runs this comparison every time and saves it in `models/metrics.json`.
 
 ## What drives cycling in Freiburg
 
@@ -42,7 +58,7 @@ Thirteen years of hourly counts also tell a story. The charts are made by [`anal
 - light rain: 20 % fewer
 - heavy rain: 28 % fewer
 
-Even in heavy rain, about three quarters of the usual cyclists still ride. Rainy hours are also where the model is least accurate (22.6 % error, against 12.0 % for dry hours).
+Even in heavy rain, about three quarters of the usual cyclists still ride. Rainy hours are also where the model is least accurate (22.4 % error, against 11.4 % for dry hours).
 
 ![Change in cyclists by rain intensity](docs/figures/rain.png)
 
@@ -69,7 +85,7 @@ archive + forecast         ─┘                                               
 
 **Features.** Everything the model uses must be known when the forecast is made:
 
-- calendar: local hour, weekday, day of year, public holidays in Baden-Württemberg, and the Christmas break
+- calendar: local hour, weekday, day of year, public holidays and school holidays in Baden-Württemberg, and the Christmas break
 - weather for the target hour: temperature, rain, rain over the last three hours, wind
 - past counts of the same station: 4 days, 1 week and 2 weeks earlier, and the mean of the same hour over the last 4 weeks
 
@@ -156,7 +172,7 @@ tests/
 
 ## Limitations and next steps
 
-- **School holidays and university terms** are not features yet. Both clearly affect traffic in a university town. They need a reliable source of dates.
+- **University terms** are not a feature yet. The university does not publish its lecture periods in a machine-readable form.
 - **One weather point** is used for the whole city. That is fine for the city centre, less so for the stations in the surrounding villages.
 - **Uncertainty.** The forecast is a single number. Quantile models would give a range, which is more honest on rainy days.
 
@@ -164,6 +180,7 @@ tests/
 
 - Bicycle counts: City of Freiburg im Breisgau, Eco-Counter stations, via [MobiData BW](https://mobidata-bw.de/), [Datenlizenz Deutschland – Namensnennung 2.0](https://www.govdata.de/dl-de/by-2-0).
 - Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
+- School holidays: [OpenHolidays API](https://www.openholidaysapi.org/).
 - Map tiles: © OpenStreetMap contributors.
 
 ## Author

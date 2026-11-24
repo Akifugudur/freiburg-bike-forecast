@@ -12,21 +12,23 @@ from . import config
 
 
 def cmd_update(_: argparse.Namespace) -> None:
-    from . import ingest, weather
+    from . import ingest, school, weather
 
     ingest.update()
     weather.update()
+    school.update()
 
 
 def cmd_train(_: argparse.Namespace) -> None:
     from . import train
 
     metrics = train.run()
-    print(json.dumps({k: metrics[k] for k in ("test_period", "hourly", "daily_wape")}, indent=2))
+    keys = ("test_period", "hourly", "daily_wape", "model_wape_by_school", "ablation")
+    print(json.dumps({k: metrics[k] for k in keys}, indent=2))
 
 
 def cmd_forecast(_: argparse.Namespace) -> None:
-    from . import predict
+    from . import predict, school
 
     counts = pd.read_parquet(config.COUNTS_FILE)
     fc = predict.forecast(
@@ -34,6 +36,7 @@ def cmd_forecast(_: argparse.Namespace) -> None:
         counts,
         pd.read_parquet(config.WEATHER_FILE),
         pd.read_parquet(config.SITES_FILE),
+        school.load(),
     )
     predict.save(fc)
     print(f"{fc['site_id'].nunique()} stations, {len(fc)} hourly forecasts")

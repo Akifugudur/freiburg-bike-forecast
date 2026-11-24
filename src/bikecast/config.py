@@ -16,10 +16,12 @@ MODEL_DIR = ROOT / "models"
 COUNTS_FILE = DATA_DIR / "counts.parquet"
 SITES_FILE = DATA_DIR / "sites.parquet"
 WEATHER_FILE = DATA_DIR / "weather.parquet"
+SCHOOL_HOLIDAYS_FILE = DATA_DIR / "school_holidays.parquet"
 MODEL_FILE = MODEL_DIR / "model.txt"
 METRICS_FILE = MODEL_DIR / "metrics.json"
 
 TIMEZONE = "Europe/Berlin"
+SCHOOL_HOLIDAY_REGION = "DE-BW"
 
 # Eco-Counter data for Baden-Württemberg, published by MobiData BW (dl-de/by-2-0).
 ECO_COUNTER_BASE = "https://mobidata-bw.de/daten/eco-counter/v2"

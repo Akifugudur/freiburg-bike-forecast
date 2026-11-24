@@ -2,7 +2,7 @@ import pandas as pd
 
 from bikecast import features
 
-from .conftest import synthetic_counts, synthetic_weather
+from .conftest import synthetic_counts, synthetic_school_holidays, synthetic_weather
 
 
 def rows_at(*stamps, site=1):
@@ -21,6 +21,20 @@ def test_calendar_uses_local_time_and_baden_wurttemberg_holidays():
     assert df["hour"].tolist() == [8, 13, 8]
     assert df["is_holiday"].tolist() == [1, 1, 0]
     assert df["is_christmas_break"].tolist() == [0, 1, 0]
+
+
+def test_school_holidays_include_first_and_last_day_in_local_time():
+    from bikecast.school import holiday_days
+
+    days = holiday_days(synthetic_school_holidays())  # 2 – 13 June 2026
+    df = features.add_calendar(rows_at(
+        "2026-06-01 21:59",   # 23:59 local on 1 June: still a school day
+        "2026-06-01 22:00",   # 00:00 local on 2 June: first holiday day
+        "2026-06-13 21:00",   # last holiday day
+        "2026-06-14 22:00",   # 15 June: school again
+    ), days)
+
+    assert df["is_school_holiday"].tolist() == [0, 1, 1, 0]
 
 
 def test_lags_only_look_back_far_enough():
@@ -45,15 +59,17 @@ def test_no_feature_uses_counts_from_the_last_four_days():
     recent = counts["timestamp"] > target - pd.Timedelta(hours=features.MIN_LAG_HOURS)
     weather = synthetic_weather()
 
-    full = features.build(rows_at(target), counts, weather)
-    without_recent = features.build(rows_at(target), counts[~recent], weather)
+    full = features.build(rows_at(target), counts, weather, synthetic_school_holidays())
+    without_recent = features.build(rows_at(target), counts[~recent], weather,
+                                    synthetic_school_holidays())
 
     pd.testing.assert_frame_equal(full, without_recent)
 
 
 def test_build_has_every_model_feature():
     counts = synthetic_counts()
-    df = features.build(rows_at("2026-06-30 08:00"), counts, synthetic_weather(), sites=[1, 2])
+    df = features.build(rows_at("2026-06-30 08:00"), counts, synthetic_weather(),
+                        synthetic_school_holidays(), sites=[1, 2])
 
     assert set(features.FEATURES) <= set(df.columns)
     assert list(df["site_id"].cat.categories) == [1, 2]

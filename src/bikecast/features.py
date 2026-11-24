@@ -15,13 +15,15 @@ import holidays
 import pandas as pd
 
 from . import config
+from .school import holiday_days
 
 MIN_LAG_HOURS = 96
 WEEK = 168
 LAGS = [MIN_LAG_HOURS, WEEK, 2 * WEEK, 3 * WEEK, 4 * WEEK]
 
 FEATURES = [
-    "site_id", "hour", "dow", "month", "doy", "is_holiday", "is_christmas_break",
+    "site_id", "hour", "dow", "month", "doy", "is_holiday", "is_school_holiday",
+    "is_christmas_break",
     "temp", "precip", "precip_3h", "wind",
     "lag_96", "lag_168", "lag_336", "mean_4w",
 ]
@@ -34,11 +36,13 @@ def _holidays(years: tuple[int, ...]) -> holidays.HolidayBase:
     return holidays.Germany(subdiv="BW", years=years)
 
 
-def add_calendar(df: pd.DataFrame) -> pd.DataFrame:
+def add_calendar(df: pd.DataFrame, school_days: set | None = None) -> pd.DataFrame:
+    """Calendar features in local time. ``school_days`` are dates without school."""
     local = df["timestamp"].dt.tz_convert(config.TIMEZONE)
     years = tuple(range(local.dt.year.min(), local.dt.year.max() + 1))
     days = local.dt.date
     return df.assign(
+        is_school_holiday=days.isin(school_days or set()).astype("int8"),
         hour=local.dt.hour.astype("int8"),
         dow=local.dt.day_of_week.astype("int8"),
         month=local.dt.month.astype("int8"),
@@ -75,14 +79,16 @@ def build(
     rows: pd.DataFrame,
     counts: pd.DataFrame,
     weather: pd.DataFrame,
+    school_holidays: pd.DataFrame,
     sites: list[int] | None = None,
 ) -> pd.DataFrame:
     """Features for ``rows`` (columns ``site_id``, ``timestamp``, optional ``count``).
 
+    ``school_holidays`` has ``start`` and ``end`` dates (see :mod:`bikecast.school`).
     ``sites`` fixes the categories of ``site_id`` so training and prediction agree.
     """
     df = rows.copy()
-    df = add_calendar(df)
+    df = add_calendar(df, holiday_days(school_holidays))
     df = add_weather(df, weather)
     df = add_lags(df, counts)
     categories = sorted(sites if sites is not None else counts["site_id"].unique())

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from bikecast import api, config, features, predict, train
 
-from .conftest import synthetic_counts, synthetic_weather
+from .conftest import synthetic_counts, synthetic_school_holidays, synthetic_weather
 
 
 def test_wape():
@@ -34,19 +34,21 @@ def trained(data_home):
     counts.to_parquet(config.COUNTS_FILE)
     weather.to_parquet(config.WEATHER_FILE)
     sites.to_parquet(config.SITES_FILE)
+    school = synthetic_school_holidays()
+    school.to_parquet(config.SCHOOL_HOLIDAYS_FILE)
 
-    table = features.build(counts, counts, weather, [1, 2]).dropna(subset=["lag_168"])
+    table = features.build(counts, counts, weather, school, [1, 2]).dropna(subset=["lag_168"])
     config.MODEL_DIR.mkdir()
     train.fit(table, None, rounds=30).save_model(str(config.MODEL_FILE))
     config.METRICS_FILE.write_text(json.dumps({"hourly": {}}))
-    return counts, weather, sites
+    return counts, weather, sites, school
 
 
 def test_forecast_covers_the_next_48_hours_for_each_station(trained):
-    counts, weather, sites = trained
+    counts, weather, sites, school = trained
     now = pd.Timestamp("2026-07-01 10:20", tz="UTC")
 
-    fc = predict.forecast(predict.load_model(), counts, weather, sites, now=now)
+    fc = predict.forecast(predict.load_model(), counts, weather, sites, school, now=now)
 
     assert sorted(fc["site_id"].unique()) == [1, 2]
     assert fc["timestamp"].min() == pd.Timestamp("2026-07-01 11:00", tz="UTC")
@@ -58,9 +60,9 @@ def test_forecast_covers_the_next_48_hours_for_each_station(trained):
 
 
 def test_logged_forecasts_are_scored_once_counts_arrive(trained):
-    counts, weather, sites = trained
+    counts, weather, sites, school = trained
     issued = pd.Timestamp("2026-06-28 00:00", tz="UTC")
-    predict.save(predict.forecast(predict.load_model(), counts, weather, sites, now=issued))
+    predict.save(predict.forecast(predict.load_model(), counts, weather, sites, school, now=issued))
 
     result = predict.score(counts)
 
@@ -69,8 +71,8 @@ def test_logged_forecasts_are_scored_once_counts_arrive(trained):
 
 
 def test_api(trained):
-    counts, weather, sites = trained
-    predict.save(predict.forecast(predict.load_model(), counts, weather, sites,
+    counts, weather, sites, school = trained
+    predict.save(predict.forecast(predict.load_model(), counts, weather, sites, school,
                                   now=pd.Timestamp("2026-07-01 00:00", tz="UTC")))
     client = TestClient(api.app)
 
@@ -91,8 +93,8 @@ def test_api(trained):
 def test_static_export_matches_the_api(trained):
     from bikecast import export
 
-    counts, weather, sites = trained
-    predict.save(predict.forecast(predict.load_model(), counts, weather, sites,
+    counts, weather, sites, school = trained
+    predict.save(predict.forecast(predict.load_model(), counts, weather, sites, school,
                                   now=pd.Timestamp("2026-07-01 00:00", tz="UTC")))
 
     out = export.export()

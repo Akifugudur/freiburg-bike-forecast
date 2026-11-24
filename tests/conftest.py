@@ -24,6 +24,13 @@ def synthetic_weather(start="2026-05-01", end="2026-07-10") -> pd.DataFrame:
     return pd.DataFrame({"timestamp": stamps, "temp": 18.0, "precip": 0.0, "wind": 8.0})
 
 
+def synthetic_school_holidays() -> pd.DataFrame:
+    from datetime import date
+
+    return pd.DataFrame({"start": [date(2026, 6, 2)], "end": [date(2026, 6, 13)],
+                         "name": ["Pfingstferien"]})
+
+
 @pytest.fixture
 def data_home(tmp_path, monkeypatch):
     """Point every data path at a temporary folder."""
@@ -36,6 +43,8 @@ def data_home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "COUNTS_FILE", tmp_path / "data" / "counts.parquet")
     monkeypatch.setattr(config, "SITES_FILE", tmp_path / "data" / "sites.parquet")
     monkeypatch.setattr(config, "WEATHER_FILE", tmp_path / "data" / "weather.parquet")
+    monkeypatch.setattr(config, "SCHOOL_HOLIDAYS_FILE",
+                        tmp_path / "data" / "school_holidays.parquet")
     monkeypatch.setattr(config, "MODEL_FILE", tmp_path / "models" / "model.txt")
     monkeypatch.setattr(config, "METRICS_FILE", tmp_path / "models" / "metrics.json")
     (tmp_path / "data").mkdir()

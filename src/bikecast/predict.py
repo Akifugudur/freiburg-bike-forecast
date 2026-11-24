@@ -35,6 +35,7 @@ def forecast(
     counts: pd.DataFrame,
     weather: pd.DataFrame,
     sites: pd.DataFrame,
+    school_holidays: pd.DataFrame,
     now: datetime | None = None,
     hours: int = HORIZON_HOURS,
 ) -> pd.DataFrame:
@@ -47,7 +48,7 @@ def forecast(
         [(s, t) for s in ids for t in stamps], columns=["site_id", "timestamp"]
     )
     categories = model.pandas_categorical[0] if model.pandas_categorical else None
-    table = features.build(rows, counts, weather, categories)
+    table = features.build(rows, counts, weather, school_holidays, categories)
     prediction = model.predict(table[features.FEATURES])
     out = rows.copy()
     out["forecast"] = np.clip(prediction, 0, None).round(1)

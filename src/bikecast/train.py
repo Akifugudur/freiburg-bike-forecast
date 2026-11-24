@@ -1,4 +1,4 @@
-"""Train the model and compare it with simple baselines on a held-out year."""
+"""Train the model and compare it with simple baselines on held-out months."""
 
 from __future__ import annotations
 
@@ -10,9 +10,16 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from . import config, features
+from . import config, features, school
 
 log = logging.getLogger(__name__)
+
+# Feature groups left out one at a time to measure what each contributes.
+ABLATIONS = {
+    "without school holidays": ["is_school_holiday"],
+    "without public holidays and Christmas": ["is_holiday", "is_christmas_break"],
+    "without weather": ["temp", "precip", "precip_3h", "wind"],
+}
 
 PARAMS = {
     "objective": "poisson",
@@ -66,20 +73,25 @@ def load_training_table() -> tuple[pd.DataFrame, list[int]]:
     counts = pd.read_parquet(config.COUNTS_FILE)
     weather = pd.read_parquet(config.WEATHER_FILE)
     sites = sorted(counts["site_id"].unique().tolist())
-    table = features.build(counts, counts, weather, sites)
+    table = features.build(counts, counts, weather, school.load(), sites)
     # A row needs a week of history and weather to be useful.
     table = table.dropna(subset=["lag_168", "temp"])
     return table, sites
 
 
-def fit(train: pd.DataFrame, valid: pd.DataFrame | None, rounds: int = 3000) -> lgb.Booster:
-    dtrain = lgb.Dataset(train[features.FEATURES], train[features.TARGET],
-                         categorical_feature=features.CATEGORICAL)
-    callbacks = [lgb.log_evaluation(200)]
+def fit(
+    train: pd.DataFrame,
+    valid: pd.DataFrame | None,
+    rounds: int = 3000,
+    columns: list[str] | None = None,
+) -> lgb.Booster:
+    columns = columns or features.FEATURES
+    dtrain = lgb.Dataset(train[columns], train[features.TARGET],
+                         categorical_feature=[c for c in features.CATEGORICAL if c in columns])
+    callbacks = []
     valid_sets = []
     if valid is not None:
-        valid_sets = [lgb.Dataset(valid[features.FEATURES], valid[features.TARGET],
-                                  reference=dtrain)]
+        valid_sets = [lgb.Dataset(valid[columns], valid[features.TARGET], reference=dtrain)]
         callbacks.append(lgb.early_stopping(100, verbose=False))
     return lgb.train(PARAMS, dtrain, num_boost_round=rounds,
                      valid_sets=valid_sets, callbacks=callbacks)
@@ -132,6 +144,22 @@ def evaluate(test: pd.DataFrame, prediction: np.ndarray, names: dict[int, str]) 
     }
 
 
+def ablation(split: Split, full_wape: float, holiday: pd.Series) -> dict:
+    """Retrain without each feature group and report the test error."""
+    results = {"all features": {"wape": full_wape}}
+    for label, dropped in ABLATIONS.items():
+        columns = [c for c in features.FEATURES if c not in dropped]
+        model = fit(split.train, split.valid, columns=columns)
+        prediction = model.predict(split.test[columns])
+        results[label] = {
+            "wape": wape(split.test["count"], prediction),
+            "wape_school_holidays": wape(split.test.loc[holiday, "count"],
+                                         prediction[holiday.values]),
+        }
+        log.info("%s: WAPE %.4f", label, results[label]["wape"])
+    return results
+
+
 def run() -> dict:
     table, sites = load_training_table()
     names = pd.read_parquet(config.SITES_FILE).set_index("site_id")["name"].to_dict()
@@ -150,7 +178,15 @@ def run() -> dict:
         k: v / total for k, v in sorted(importance.items(), key=lambda kv: -kv[1])
     }
 
-    # The served model sees all data, including the test year.
+    holiday = split.test["is_school_holiday"] == 1
+    prediction = model.predict(split.test[features.FEATURES])
+    metrics["model_wape_by_school"] = {
+        "school holidays": wape(split.test.loc[holiday, "count"], prediction[holiday.values]),
+        "school days": wape(split.test.loc[~holiday, "count"], prediction[~holiday.values]),
+    }
+    metrics["ablation"] = ablation(split, metrics["hourly"]["LightGBM"]["wape"], holiday)
+
+    # The served model sees all data, including the test period.
     final = fit(table, None, rounds=model.best_iteration or 1000)
     config.MODEL_DIR.mkdir(parents=True, exist_ok=True)
     final.save_model(str(config.MODEL_FILE))
