@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
+analysis = ["matplotlib>=3.8"]
 
 [project.scripts]
 bikecast = "bikecast.cli:main"

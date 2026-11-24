@@ -24,6 +24,32 @@ WAPE is the total absolute error divided by the total number of bikes. It does n
 
 These numbers use measured weather, so they are an upper bound. In real use the model gets a weather *forecast*. The forecast log measures that case, and the map page shows its error next to the test results.
 
+## What drives cycling in Freiburg
+
+Thirteen years of hourly counts also tell a story. The charts are made by [`analysis/insights.py`](analysis/insights.py) from the same data.
+
+**Long-term growth.** Wiwilibrücke, the oldest station, went from 6,700 bikes a day in 2013 to 9,900 in 2025, an increase of 48 %. The pandemic set it back by 13 % in 2020, and it has been back at the 2019 level since 2022. This is one bridge, not the whole city, but it is the only station with a long enough history.
+
+![Average bikes per day at Wiwilibrücke, 2013–2026](docs/figures/trend.png)
+
+**The 2020 lockdown.** On weekdays in April 2020, 38 % fewer cyclists crossed the bridge than in April 2019. The morning rush lost 48 % and the evening rush only 30 %, which suggests that most of the loss was in commuting. By April 2025, traffic was 12 % above the pre-pandemic level.
+
+![Average weekday in April 2019, 2020 and 2025](docs/figures/lockdown.png)
+
+**Rain.** Each daytime hour is compared with dry hours of the same station, month, weekday and hour, so season and rush hour do not distort the result:
+
+- drizzle: 9 % fewer cyclists
+- light rain: 20 % fewer
+- heavy rain: 28 % fewer
+
+Even in heavy rain, about three quarters of the usual cyclists still ride. Rainy hours are also where the model is least accurate (22.6 % error, against 12.0 % for dry hours).
+
+![Change in cyclists by rain intensity](docs/figures/rain.png)
+
+**Weekdays and weekends.** Weekdays have two sharp commuter peaks, at 8:00 and 17:00. Weekends have a single broad peak in the early afternoon and 44 % fewer cyclists overall. So a Sunday changes traffic more than heavy rain does.
+
+![Average hour on weekdays and weekends, 2025](docs/figures/week.png)
+
 ## How it works
 
 ```
@@ -123,6 +149,8 @@ src/bikecast/
 ├── export.py      static site for GitHub Pages
 ├── cli.py         `bikecast` command
 └── static/        map page
+analysis/
+└── insights.py    charts and numbers for "What drives cycling in Freiburg"
 tests/
 ```
 
