@@ -1,0 +1,131 @@
+# Freiburg Bike Forecast
+
+Hourly forecasts of bicycle traffic at the 16 automatic counting stations in Freiburg im Breisgau, for the next 48 hours.
+
+The project downloads the city's open counting data and weather, trains a gradient-boosted model on more than ten years of hourly counts, and serves the forecasts through an API and a map. Every forecast is stored, so once the real counts are published the model is also scored on what it actually predicted.
+
+![Map and forecast for Wiwilibrücke](docs/screenshot.png)
+
+## Results
+
+The model was tested on the most recent four months of data (6 July – 2 November 2026, 47,022 station-hours) that it never saw during training. It is compared with two simple forecasts that are hard to beat for traffic data.
+
+| Method | Hourly WAPE | Daily WAPE |
+|---|---:|---:|
+| Same hour last week | 18.6 % | 13.2 % |
+| Mean of the same hour over the last 4 weeks | 21.5 % | 17.4 % |
+| **LightGBM** | **12.3 %** | **7.1 %** |
+
+WAPE is the total absolute error divided by the total number of bikes. It does not blow up at night when counts are close to zero, which plain percentage error does.
+
+- The model is better than "same hour last week" at every station. For example, at Wiwilibrücke, the busiest station with about 450 bikes an hour on average, the hourly error is 8.9 % against 15.4 %.
+- Rainy hours are harder: 22.6 % hourly error, against 12.0 % for dry hours.
+- The quieter stations on the edge of the city are the least accurate (20–33 %). Their counts are small, so random variation weighs more, and most of them have only been counting since December 2025.
+
+These numbers use measured weather, so they are an upper bound. In real use the model gets a weather *forecast*. The forecast log measures that case, and the map page shows its error next to the test results.
+
+## How it works
+
+```
+MobiData BW (Eco-Counter)  ─┐
+hourly counts, 2013 →       │    bikecast update     bikecast train        bikecast forecast
+                            ├──▶ counts.parquet ───▶ LightGBM model ────▶ forecasts/*.parquet
+Open-Meteo                  │    weather.parquet     metrics.json                │
+archive + forecast         ─┘                                                    ▼
+                                                                  FastAPI  ──▶ map (Leaflet, Chart.js)
+```
+
+**Data.** The city's Eco-Counter stations are published by MobiData BW, the mobility data portal of Baden-Württemberg, as one file per month plus a rolling seven-day file that is updated daily. `bikecast update` caches the monthly files and keeps a snapshot of each daily file. This matters because the file for the running month is only refreshed now and then, so without the snapshots a few weeks would be missing. Some cleaning is done on the way in:
+
+- Timestamps are converted to UTC. A few rows in the source have no time-zone offset; those are read as German local time.
+- A station that was replaced by new hardware keeps one continuous series.
+- Days on which a station counted zero bikes, or reported fewer than 20 hours, are dropped as outages rather than learned as quiet days.
+
+**Features.** Everything the model uses must be known when the forecast is made:
+
+- calendar: local hour, weekday, day of year, public holidays in Baden-Württemberg, and the Christmas break
+- weather for the target hour: temperature, rain, rain over the last three hours, wind
+- past counts of the same station: 4 days, 1 week and 2 weeks earlier, and the mean of the same hour over the last 4 weeks
+
+Published counts lag up to two days behind real time, and the forecast reaches two days ahead. So the shortest lag is four days, and a test checks that the last four days of counts cannot change any feature.
+
+**Model.** A single LightGBM model covers all stations, with the station as a categorical feature, so new stations borrow patterns from the old ones. It uses a Poisson objective because the targets are counts. The split is by time: train, then 30 days for early stopping, then the four test months. After evaluation the model is retrained on all data for serving.
+
+The most important features are the 4-week mean and last week's count; the model mainly learns how to correct them for weather, holidays and season.
+
+## Running it
+
+Requires Python 3.11+.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+
+bikecast update     # download counts (about 170 files) and weather
+bikecast train      # train, evaluate, write models/metrics.json
+bikecast forecast   # forecast the next 48 hours and score earlier forecasts
+bikecast serve      # http://127.0.0.1:8000
+```
+
+To keep it current, run `bikecast update && bikecast forecast` once a day, for example with cron. Retrain every few weeks.
+
+### API
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/sites` | Stations with location and forecast total for the next 24 h |
+| GET | `/api/sites/{id}?days=7` | Measured counts for the last days and the hourly forecast |
+| GET | `/api/metrics` | Test results and the accuracy of logged forecasts |
+| GET | `/docs` | Interactive API documentation |
+
+## Tests
+
+```bash
+pytest
+ruff check src tests
+```
+
+The tests run on synthetic data and need no network. They cover:
+
+- parsing and time zones
+- outage removal
+- that the lag features never look less than four days back
+- the time split
+- the forecast horizon
+- scoring of logged forecasts
+- the API
+
+GitHub Actions runs them on every push.
+
+## Project structure
+
+```
+src/bikecast/
+├── ingest.py      download and clean the counts
+├── weather.py     Open-Meteo history and forecast
+├── features.py    calendar, weather and lag features
+├── train.py       baselines, LightGBM, evaluation
+├── predict.py     forecasts, forecast log and live scoring
+├── api.py         FastAPI app
+├── cli.py         `bikecast` command
+└── static/        map page
+tests/
+```
+
+## Limitations and next steps
+
+- **School holidays and university terms** are not features yet. Both clearly affect traffic in a university town. They need a reliable source of dates.
+- **One weather point** is used for the whole city. That is fine for the city centre, less so for the stations in the surrounding villages.
+- **Uncertainty.** The forecast is a single number. Quantile models would give a range, which is more honest on rainy days.
+- **Deployment.** A scheduled job that runs `update` and `forecast` daily, and a hosted demo.
+
+## Data and licences
+
+- Bicycle counts: City of Freiburg im Breisgau, Eco-Counter stations, via [MobiData BW](https://mobidata-bw.de/), [Datenlizenz Deutschland – Namensnennung 2.0](https://www.govdata.de/dl-de/by-2-0).
+- Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
+- Map tiles: © OpenStreetMap contributors.
+
+## Author
+
+Mehmet Akif Üğüdür
