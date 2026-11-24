@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="de">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Freiburg Bike Forecast</title>
+<title>Radverkehrsprognose Freiburg</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
   :root {
@@ -13,9 +13,15 @@
   * { box-sizing: border-box; }
   body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
          background: var(--bg); color: var(--text); }
-  header { padding: 18px 24px 8px; }
+  header { padding: 18px 24px 8px; display: flex; align-items: flex-start;
+           justify-content: space-between; gap: 16px; }
   header h1 { margin: 0; font-size: 22px; }
   header p { margin: 4px 0 0; color: var(--muted); }
+  .lang { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+          flex-shrink: 0; background: var(--panel); }
+  .lang button { border: 0; background: none; padding: 6px 12px; font: inherit; font-size: 13px;
+                 font-weight: 600; color: var(--muted); cursor: pointer; }
+  .lang button[aria-pressed="true"] { background: var(--accent); color: #fff; }
   main { display: grid; grid-template-columns: minmax(320px, 1fr) 1.3fr; gap: 16px;
          padding: 12px 24px 24px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
@@ -35,46 +41,136 @@
   td, th { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   footer { padding: 0 24px 24px; color: var(--muted); font-size: 12px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } #map { height: 360px; } }
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; padding: 12px 16px 16px; }
+    header { padding: 16px 16px 8px; }
+    footer { padding: 0 16px 16px; }
+    #map { height: 360px; }
+    .stats { grid-template-columns: 1fr 1fr; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>Freiburg Bike Forecast</h1>
-  <p>Cyclists per hour at the city's counting stations, measured and forecast for the next 48 hours.</p>
+  <div>
+    <h1 data-i18n="title"></h1>
+    <p data-i18n="subtitle"></p>
+  </div>
+  <div class="lang" role="group" aria-label="Sprache / Language">
+    <button type="button" data-lang="de">DE</button>
+    <button type="button" data-lang="en">EN</button>
+  </div>
 </header>
 <main>
   <div id="map"></div>
   <div>
     <section class="panel">
-      <h2 id="site-name">Choose a station on the map</h2>
+      <h2 id="site-name" data-i18n="choose"></h2>
       <p class="sub" id="site-sub"></p>
-      <div class="legend"><span>measured</span><span class="fc">forecast</span></div>
+      <div class="legend">
+        <span data-i18n="measured"></span><span class="fc" data-i18n="forecast"></span>
+      </div>
       <canvas id="chart" height="240"></canvas>
       <div class="stats" id="stats"></div>
     </section>
     <section class="panel" style="margin-top:16px">
-      <h2>How good is the model?</h2>
+      <h2 data-i18n="evalTitle"></h2>
       <p class="sub" id="eval-sub"></p>
       <table id="eval"></table>
     </section>
   </div>
 </main>
-<footer>
-  Counts: Eco-Counter stations of the City of Freiburg via MobiData BW (dl-de/by-2-0).
-  Weather: Open-Meteo. Map: © OpenStreetMap contributors.
-</footer>
+<footer data-i18n="footer"></footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
-const fmt = new Intl.NumberFormat("en-GB");
-const pct = (x) => (x == null ? "–" : (100 * x).toFixed(1) + " %");
+const TEXT = {
+  de: {
+    locale: "de-DE",
+    pageTitle: "Radverkehrsprognose Freiburg",
+    title: "Radverkehrsprognose Freiburg",
+    subtitle: "Radfahrende pro Stunde an den Zählstellen der Stadt – gemessen und für die nächsten 48 Stunden vorhergesagt.",
+    choose: "Zählstelle auf der Karte auswählen",
+    measured: "gemessen",
+    forecast: "Prognose",
+    issued: (d) => `Prognose vom ${d}`,
+    noForecast: "Noch keine Prognose",
+    tooltip: (n) => `nächste 24 h: ${n} Räder`,
+    axis: "Räder / Stunde",
+    next24: "Räder, nächste 24 h",
+    peak: (t) => `Spitzenstunde ${t}`,
+    perDay: "Räder pro Tag, letzte Woche",
+    evalTitle: "Wie gut ist das Modell?",
+    evalSub: (from, to, n) =>
+      `Testzeitraum ${from} – ${to}, ${n} Stationsstunden, die das Modell beim Training nicht gesehen hat. ` +
+      "WAPE = Summe der absoluten Fehler / Summe der gezählten Räder (niedriger ist besser).",
+    method: "Methode",
+    hourly: "WAPE stündlich",
+    daily: "WAPE täglich",
+    methods: {
+      "same hour last week": "Gleiche Stunde letzte Woche",
+      "mean of last 4 weeks": "Mittel der letzten 4 Wochen",
+      "LightGBM": "LightGBM-Modell",
+    },
+    live: (n) => `LightGBM, echte Prognosen (${n} h)`,
+    footer: "Zähldaten: Eco-Counter-Zählstellen der Stadt Freiburg über MobiData BW (dl-de/by-2-0). " +
+      "Wetter: Open-Meteo. Karte: © OpenStreetMap-Mitwirkende.",
+  },
+  en: {
+    locale: "en-GB",
+    pageTitle: "Freiburg Bike Forecast",
+    title: "Freiburg Bike Forecast",
+    subtitle: "Cyclists per hour at the city's counting stations, measured and forecast for the next 48 hours.",
+    choose: "Choose a station on the map",
+    measured: "measured",
+    forecast: "forecast",
+    issued: (d) => `Forecast made ${d}`,
+    noForecast: "No forecast yet",
+    tooltip: (n) => `next 24 h: ${n} bikes`,
+    axis: "bikes / hour",
+    next24: "bikes, next 24 h",
+    peak: (t) => `peak hour ${t}`,
+    perDay: "bikes per day, last week",
+    evalTitle: "How good is the model?",
+    evalSub: (from, to, n) =>
+      `Test period ${from} – ${to}, ${n} station-hours the model did not see in training. ` +
+      "WAPE = total absolute error / total bikes (lower is better).",
+    method: "Method",
+    hourly: "hourly WAPE",
+    daily: "daily WAPE",
+    methods: {
+      "same hour last week": "Same hour last week",
+      "mean of last 4 weeks": "Mean of the last 4 weeks",
+      "LightGBM": "LightGBM model",
+    },
+    live: (n) => `LightGBM, live forecasts (${n} h)`,
+    footer: "Counts: Eco-Counter stations of the City of Freiburg via MobiData BW (dl-de/by-2-0). " +
+      "Weather: Open-Meteo. Map: © OpenStreetMap contributors.",
+  },
+};
+
+function savedLang() {
+  try {
+    const v = localStorage.getItem("lang");
+    return v in TEXT ? v : "de";
+  } catch { return "de"; }
+}
+
+let lang = savedLang();
+const t = () => TEXT[lang];
+const num = (x) => new Intl.NumberFormat(t().locale).format(x);
+const pct = (x) => (x == null ? "–"
+  : new Intl.NumberFormat(t().locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+      .format(100 * x) + " %");
+const dateTime = (d, opts) => new Date(d).toLocaleString(t().locale, opts);
+
+const state = { sites: [], site: null, metrics: null, markers: [] };
+
 const map = L.map("map").setView([47.995, 7.85], 13);
 L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 18, attribution: "© OpenStreetMap contributors",
 }).addTo(map);
-
 let chart;
 
 async function getJSON(url) {
@@ -83,81 +179,112 @@ async function getJSON(url) {
   return res.json();
 }
 
+function applyLanguage() {
+  document.documentElement.lang = lang;
+  document.title = t().pageTitle;
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const v = t()[el.dataset.i18n];
+    if (typeof v === "string") el.textContent = v;
+  });
+  document.querySelectorAll(".lang button").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+  for (const { marker, site } of state.markers) {
+    marker.setTooltipContent(`${site.name}<br>${t().tooltip(num(site.forecast_next_24h || 0))}`);
+  }
+  if (state.site) renderSite(state.site);
+  if (state.metrics) renderMetrics(state.metrics);
+}
+
+document.querySelectorAll(".lang button").forEach((b) =>
+  b.addEventListener("click", () => {
+    lang = b.dataset.lang;
+    try { localStorage.setItem("lang", lang); } catch {}
+    applyLanguage();
+  }));
+
 async function loadSites() {
   const sites = (await getJSON("/api/sites")).filter((s) => s.active);
   const max = Math.max(...sites.map((s) => s.forecast_next_24h || 0), 1);
   const bounds = [];
   for (const s of sites) {
     const r = 6 + 16 * Math.sqrt((s.forecast_next_24h || 0) / max);
-    L.circleMarker([s.lat, s.lon], {
+    const marker = L.circleMarker([s.lat, s.lon], {
       radius: r, color: "#145a37", weight: 1, fillColor: "#1f7a4d", fillOpacity: 0.65,
     })
-      .bindTooltip(`${s.name}<br>next 24 h: ${fmt.format(s.forecast_next_24h || 0)} bikes`)
+      .bindTooltip(`${s.name}<br>${t().tooltip(num(s.forecast_next_24h || 0))}`)
       .on("click", () => showSite(s.site_id))
       .addTo(map);
+    state.markers.push({ marker, site: s });
     bounds.push([s.lat, s.lon]);
   }
   if (bounds.length) map.fitBounds(bounds, { padding: [30, 30] });
-  const busiest = sites.sort((a, b) => (b.forecast_next_24h || 0) - (a.forecast_next_24h || 0))[0];
+  const busiest = [...sites].sort((a, b) => (b.forecast_next_24h || 0) - (a.forecast_next_24h || 0))[0];
   if (busiest) showSite(busiest.site_id);
 }
 
 async function showSite(id) {
-  const d = await getJSON(`/api/sites/${id}?days=7`);
+  state.site = await getJSON(`/api/sites/${id}?days=7`);
+  renderSite(state.site);
+}
+
+function renderSite(d) {
   document.getElementById("site-name").textContent = d.name;
   document.getElementById("site-sub").textContent = d.issued_at
-    ? `Forecast made ${new Date(d.issued_at).toLocaleString("en-GB")}`
-    : "No forecast yet";
+    ? t().issued(dateTime(d.issued_at, { dateStyle: "medium", timeStyle: "short" }))
+    : t().noForecast;
 
-  const hist = d.history.map((p) => ({ x: new Date(p.t), y: p.count }));
-  const fc = d.forecast.map((p) => ({ x: new Date(p.t), y: p.forecast }));
+  const hist = d.history.map((p) => ({ x: +new Date(p.t), y: p.count }));
+  const fc = d.forecast.map((p) => ({ x: +new Date(p.t), y: p.forecast }));
   const data = {
     datasets: [
-      { label: "measured", data: hist, borderColor: "#1f7a4d", pointRadius: 0, borderWidth: 1.5 },
-      { label: "forecast", data: fc, borderColor: "#d9822b", pointRadius: 0, borderWidth: 2,
+      { label: t().measured, data: hist, borderColor: "#1f7a4d", pointRadius: 0, borderWidth: 1.5 },
+      { label: t().forecast, data: fc, borderColor: "#d9822b", pointRadius: 0, borderWidth: 2,
         borderDash: [5, 3] },
     ],
   };
   const options = {
-    animation: false, parsing: false, plugins: { legend: { display: false } },
+    animation: false, parsing: false, locale: t().locale, plugins: { legend: { display: false } },
     scales: {
-      x: { type: "linear", ticks: { callback: (v) => new Date(v).toLocaleDateString("en-GB",
-           { weekday: "short", day: "numeric" }), maxTicksLimit: 10 } },
-      y: { beginAtZero: true, title: { display: true, text: "bikes / hour" } },
+      x: { type: "linear", ticks: { maxTicksLimit: 10,
+           callback: (v) => new Date(v).toLocaleDateString(t().locale, { weekday: "short", day: "numeric" }) } },
+      y: { beginAtZero: true, title: { display: true, text: t().axis } },
     },
   };
-  data.datasets.forEach((ds) => ds.data.forEach((p) => (p.x = +p.x)));
-  if (chart) { chart.data = data; chart.update(); }
+  if (chart) { chart.data = data; chart.options = options; chart.update(); }
   else chart = new Chart(document.getElementById("chart"), { type: "line", data, options });
 
   const sum = (arr) => arr.reduce((a, p) => a + p.y, 0);
   const peak = fc.reduce((m, p) => (p.y > m.y ? p : m), { y: 0, x: null });
+  const peakTime = peak.x ? dateTime(peak.x, { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
   document.getElementById("stats").innerHTML = `
-    <div class="stat"><b>${fmt.format(Math.round(sum(fc.slice(0, 24))))}</b><small>bikes, next 24 h</small></div>
-    <div class="stat"><b>${fmt.format(Math.round(peak.y))}</b><small>peak hour ${
-      peak.x ? new Date(peak.x).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : ""}</small></div>
-    <div class="stat"><b>${fmt.format(Math.round(sum(hist) / 7))}</b><small>bikes per day, last week</small></div>`;
+    <div class="stat"><b>${num(Math.round(sum(fc.slice(0, 24))))}</b><small>${t().next24}</small></div>
+    <div class="stat"><b>${num(Math.round(peak.y))}</b><small>${t().peak(peakTime)}</small></div>
+    <div class="stat"><b>${num(Math.round(sum(hist) / 7))}</b><small>${t().perDay}</small></div>`;
 }
 
 async function loadMetrics() {
-  const m = await getJSON("/api/metrics");
+  state.metrics = await getJSON("/api/metrics");
+  renderMetrics(state.metrics);
+}
+
+function renderMetrics(m) {
   const e = m.evaluation;
   if (!e) return;
-  const [from, to] = e.test_period.map((t) => new Date(t).toLocaleDateString("en-GB"));
-  document.getElementById("eval-sub").textContent =
-    `Held-out period ${from} – ${to}, ${fmt.format(e.test_hours)} station-hours. ` +
-    "WAPE = total absolute error / total bikes (lower is better).";
-  let rows = `<tr><th>Method</th><th class="num">hourly WAPE</th><th class="num">daily WAPE</th></tr>`;
-  for (const [name, v] of Object.entries(e.hourly)) {
-    rows += `<tr><td>${name}</td><td class="num">${pct(v.wape)}</td><td class="num">${pct(e.daily_wape[name])}</td></tr>`;
+  const [from, to] = e.test_period.map((d) => new Date(d).toLocaleDateString(t().locale));
+  document.getElementById("eval-sub").textContent = t().evalSub(from, to, num(e.test_hours));
+  let rows = `<tr><th>${t().method}</th><th class="num">${t().hourly}</th><th class="num">${t().daily}</th></tr>`;
+  for (const [key, v] of Object.entries(e.hourly)) {
+    rows += `<tr><td>${t().methods[key] || key}</td><td class="num">${pct(v.wape)}</td>` +
+            `<td class="num">${pct(e.daily_wape[key])}</td></tr>`;
   }
   if (m.live) {
-    rows += `<tr><td>LightGBM, live forecasts (${fmt.format(m.live.hours_scored)} h)</td>
-             <td class="num">${pct(m.live.wape)}</td><td class="num">–</td></tr>`;
+    rows += `<tr><td>${t().live(num(m.live.hours_scored))}</td>` +
+            `<td class="num">${pct(m.live.wape)}</td><td class="num">–</td></tr>`;
   }
   document.getElementById("eval").innerHTML = rows;
 }
 
+applyLanguage();
 loadSites().catch(console.error);
 loadMetrics().catch(console.error);
 </script>
