@@ -1,0 +1,134 @@
+"""HTTP API and map page.
+
+The API only reads files written by ``bikecast update`` / ``forecast``, so a
+scheduled job can refresh the data while the server keeps running.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+
+from . import config, predict
+
+STATIC = Path(__file__).parent / "static"
+
+app = FastAPI(title="Freiburg Bike Forecast", version="0.1.0")
+
+
+class Store:
+    """Parquet files cached in memory and reloaded when they change on disk."""
+
+    def __init__(self) -> None:
+        self._cache: dict[str, tuple[float, pd.DataFrame]] = {}
+
+    def _read(self, path: Path) -> pd.DataFrame | None:
+        if not path.exists():
+            return None
+        mtime = path.stat().st_mtime
+        hit = self._cache.get(str(path))
+        if hit and hit[0] == mtime:
+            return hit[1]
+        df = pd.read_parquet(path)
+        self._cache[str(path)] = (mtime, df)
+        return df
+
+    def counts(self) -> pd.DataFrame:
+        df = self._read(config.COUNTS_FILE)
+        if df is None:
+            raise HTTPException(503, "No data yet. Run `bikecast update`.")
+        return df
+
+    def sites(self) -> pd.DataFrame:
+        df = self._read(config.SITES_FILE)
+        if df is None:
+            raise HTTPException(503, "No data yet. Run `bikecast update`.")
+        return df
+
+    def forecast(self) -> pd.DataFrame | None:
+        files = predict.forecast_files()
+        return self._read(files[-1]) if files else None
+
+
+store = Store()
+
+
+def _iso(ts: pd.Timestamp) -> str:
+    return ts.tz_convert(config.TIMEZONE).isoformat()
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/api/sites")
+def list_sites() -> list[dict]:
+    counts, sites, fc = store.counts(), store.sites(), store.forecast()
+    last = counts.groupby("site_id")["timestamp"].max()
+    active = set(predict.active_sites(sites, counts))
+    next_24h = {}
+    if fc is not None:
+        first_day = fc[fc["timestamp"] < fc["timestamp"].min() + pd.Timedelta(hours=24)]
+        next_24h = first_day.groupby("site_id")["forecast"].sum().round().to_dict()
+
+    return [
+        {
+            "site_id": int(s.site_id),
+            "name": s.name,
+            "lat": s.lat,
+            "lon": s.lon,
+            "active": int(s.site_id) in active,
+            "last_count_at": _iso(last[s.site_id]) if s.site_id in last else None,
+            "forecast_next_24h": next_24h.get(s.site_id),
+        }
+        for s in sites.itertuples()
+    ]
+
+
+@app.get("/api/sites/{site_id}")
+def site_detail(site_id: int, days: int = Query(7, ge=1, le=60)) -> dict:
+    sites = store.sites()
+    row = sites[sites["site_id"] == site_id]
+    if row.empty:
+        raise HTTPException(404, "Unknown station")
+    counts = store.counts()
+    series = counts[counts["site_id"] == site_id]
+    since = series["timestamp"].max() - pd.Timedelta(days=days)
+    series = series[series["timestamp"] > since]
+
+    fc = store.forecast()
+    forecast = [] if fc is None else [
+        {"t": _iso(r.timestamp), "forecast": r.forecast}
+        for r in fc[fc["site_id"] == site_id].itertuples()
+    ]
+    s = row.iloc[0]
+    return {
+        "site_id": site_id,
+        "name": s["name"],
+        "lat": s["lat"],
+        "lon": s["lon"],
+        "history": [
+            {"t": _iso(t), "count": int(c)}
+            for t, c in zip(series["timestamp"], series["count"], strict=True)
+        ],
+        "forecast": forecast,
+        "issued_at": None if fc is None else _iso(fc["issued_at"].iloc[0]),
+    }
+
+
+@app.get("/api/metrics")
+def metrics() -> dict:
+    evaluation = None
+    if config.METRICS_FILE.exists():
+        evaluation = json.loads(config.METRICS_FILE.read_text(encoding="utf-8"))
+    return {"evaluation": evaluation, "live": predict.score(store.counts())}
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
