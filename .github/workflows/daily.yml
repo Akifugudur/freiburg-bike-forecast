@@ -1,0 +1,87 @@
+name: Daily forecast
+
+# Downloads the newest counts, retrains, forecasts the next 48 hours and
+# publishes the map to GitHub Pages. Daily snapshots and the forecast log are
+# kept on the `data` branch, so the live accuracy builds up over time.
+
+on:
+  schedule:
+    - cron: "30 5 * * *"   # MobiData BW refreshes its seven-day file around 04:20 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: daily-forecast
+  cancel-in-progress: false
+
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    env:
+      BIKECAST_HOME: ${{ github.workspace }}   # data/, models/ and site/ live in the checkout
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch state from the data branch
+        id: state
+        continue-on-error: true   # the branch does not exist before the first run
+        uses: actions/checkout@v4
+        with:
+          ref: data
+          path: state
+
+      - name: Restore state
+        run: |
+          mkdir -p data
+          for dir in snapshots forecasts; do
+            if [ -d "state/$dir" ]; then cp -r "state/$dir" data/; fi
+          done
+
+      - name: Cache monthly source files
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: raw-${{ github.run_id }}
+          restore-keys: raw-
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install .
+
+      - name: Update, train, forecast
+        run: |
+          bikecast update
+          bikecast train
+          bikecast forecast
+          bikecast export
+
+      - name: Save state to the data branch
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rm -rf state-out && mkdir state-out
+          cp -r data/snapshots data/forecasts state-out/
+          cd state-out
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "State of $(date -u +%F)"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

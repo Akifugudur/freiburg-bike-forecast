@@ -8,7 +8,9 @@ from pathlib import Path
 ROOT = Path(os.environ.get("BIKECAST_HOME", Path(__file__).resolve().parents[2]))
 DATA_DIR = ROOT / "data"
 RAW_DIR = DATA_DIR / "raw"
+SNAPSHOT_DIR = DATA_DIR / "snapshots"
 FORECAST_DIR = DATA_DIR / "forecasts"
+SITE_DIR = ROOT / "site"
 MODEL_DIR = ROOT / "models"
 
 COUNTS_FILE = DATA_DIR / "counts.parquet"

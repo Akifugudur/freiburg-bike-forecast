@@ -9,7 +9,6 @@ seven-day file is kept as a snapshot as well.
 
 from __future__ import annotations
 
-import gzip
 import io
 import logging
 from datetime import date
@@ -134,12 +133,16 @@ def download(client: httpx.Client, today: date | None = None) -> list[pd.DataFra
     # The monthly file of the running month is only refreshed now and then, while
     # the seven-day file is refreshed daily. Keeping every daily snapshot means a
     # job that runs at least once a week never loses an hour.
+    # Snapshots hold only the Freiburg rows (a few kB a day), so they can be kept
+    # in the repository's data branch by the daily job.
     latest = _fetch(client, config.LATEST_URL)
     if latest is not None:
-        snapshot = config.RAW_DIR / f"latest-{today:%Y%m%d}.csv.gz"
-        snapshot.write_bytes(gzip.compress(latest))
-    for snapshot in sorted(config.RAW_DIR.glob("latest-*.csv.gz")):
-        frames.append(parse_raw(snapshot.read_bytes(), compressed=True))
+        config.SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        parse_raw(latest, compressed=False).to_parquet(
+            config.SNAPSHOT_DIR / f"{today:%Y%m%d}.parquet", index=False
+        )
+    if config.SNAPSHOT_DIR.exists():
+        frames += [pd.read_parquet(p) for p in sorted(config.SNAPSHOT_DIR.glob("*.parquet"))]
     return frames
 
 

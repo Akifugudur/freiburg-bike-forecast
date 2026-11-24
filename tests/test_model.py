@@ -88,6 +88,24 @@ def test_api(trained):
     assert client.get("/").status_code == 200
 
 
+def test_static_export_matches_the_api(trained):
+    from bikecast import export
+
+    counts, weather, sites = trained
+    predict.save(predict.forecast(predict.load_model(), counts, weather, sites,
+                                  now=pd.Timestamp("2026-07-01 00:00", tz="UTC")))
+
+    out = export.export()
+
+    listing = json.loads((out / "api" / "sites.json").read_text(encoding="utf-8"))
+    assert [s["name"] for s in listing] == ["Wiwilibrücke", "Dreisam"]
+    detail = json.loads((out / "api" / "sites" / "1.json").read_text(encoding="utf-8"))
+    assert len(detail["forecast"]) == 48
+    assert (out / "api" / "metrics.json").exists()
+    page = (out / "index.html").read_text(encoding="utf-8")
+    assert '<meta name="bikecast-mode" content="static">' in page
+
+
 def test_api_without_data_says_what_to_do(data_home):
     res = TestClient(api.app).get("/api/sites")
     assert res.status_code == 503

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="bikecast-mode" content="api">
 <title>Radverkehrsprognose Freiburg</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
@@ -173,7 +174,12 @@ L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
 }).addTo(map);
 let chart;
 
-async function getJSON(url) {
+// Served by the API, or exported as static files (`bikecast export`), where
+// "/api/sites/12?days=7" becomes "api/sites/12.json".
+const STATIC = document.querySelector('meta[name="bikecast-mode"]').content === "static";
+
+async function getJSON(path) {
+  const url = STATIC ? path.split("?")[0].slice(1) + ".json" : path;
   const res = await fetch(url);
   if (!res.ok) throw new Error(url + ": " + res.status);
   return res.json();

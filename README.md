@@ -35,7 +35,7 @@ archive + forecast         ─┘                                               
                                                                   FastAPI  ──▶ map (Leaflet, Chart.js)
 ```
 
-**Data.** The city's Eco-Counter stations are published by MobiData BW, the mobility data portal of Baden-Württemberg, as one file per month plus a rolling seven-day file that is updated daily. `bikecast update` caches the monthly files and keeps a snapshot of each daily file. This matters because the file for the running month is only refreshed now and then, so without the snapshots a few weeks would be missing. Some cleaning is done on the way in:
+**Data.** The city's Eco-Counter stations are published by MobiData BW, the mobility data portal of Baden-Württemberg, as one file per month plus a rolling seven-day file that is updated daily. `bikecast update` caches the monthly files and keeps the Freiburg rows of each daily file as a snapshot. This matters because the file for the running month is only refreshed now and then, so without the snapshots a few weeks would be missing. Some cleaning is done on the way in:
 
 - Timestamps are converted to UTC. A few rows in the source have no time-zone offset; those are read as German local time.
 - A station that was replaced by new hardware keeps one continuous series.
@@ -66,9 +66,21 @@ bikecast update     # download counts (about 170 files) and weather
 bikecast train      # train, evaluate, write models/metrics.json
 bikecast forecast   # forecast the next 48 hours and score earlier forecasts
 bikecast serve      # http://127.0.0.1:8000
+bikecast export     # or: write the map and its data as a static site to site/
 ```
 
-To keep it current, run `bikecast update && bikecast forecast` once a day, for example with cron. Retrain every few weeks.
+The map is in German by default, with an English switch.
+
+### Daily updates
+
+The [`Daily forecast`](.github/workflows/daily.yml) workflow runs every morning at 05:30 UTC, after MobiData BW has refreshed its data. Training takes about 15 seconds, so the model is retrained every day instead of being stored. Each run does the following:
+
+1. Downloads the new counts and weather.
+2. Retrains the model and forecasts the next 48 hours.
+3. Publishes the map as a static site on GitHub Pages.
+4. Pushes the daily count snapshots and the forecast log to the `data` branch. This is about 20 kB a day. The branch is overwritten on every run, so the repository does not grow with every update.
+
+Setup for a fork: under *Settings → Pages*, set the source to *GitHub Actions*, then start the workflow once by hand under *Actions*. GitHub pauses scheduled workflows in repositories without activity for 60 days.
 
 ### API
 
@@ -108,6 +120,7 @@ src/bikecast/
 ├── train.py       baselines, LightGBM, evaluation
 ├── predict.py     forecasts, forecast log and live scoring
 ├── api.py         FastAPI app
+├── export.py      static site for GitHub Pages
 ├── cli.py         `bikecast` command
 └── static/        map page
 tests/
@@ -118,7 +131,6 @@ tests/
 - **School holidays and university terms** are not features yet. Both clearly affect traffic in a university town. They need a reliable source of dates.
 - **One weather point** is used for the whole city. That is fine for the city centre, less so for the stations in the surrounding villages.
 - **Uncertainty.** The forecast is a single number. Quantile models would give a range, which is more honest on rainy days.
-- **Deployment.** A scheduled job that runs `update` and `forecast` daily, and a hosted demo.
 
 ## Data and licences
 

@@ -30,6 +30,8 @@ def data_home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "RAW_DIR", tmp_path / "data" / "raw")
     monkeypatch.setattr(config, "FORECAST_DIR", tmp_path / "data" / "forecasts")
+    monkeypatch.setattr(config, "SNAPSHOT_DIR", tmp_path / "data" / "snapshots")
+    monkeypatch.setattr(config, "SITE_DIR", tmp_path / "site")
     monkeypatch.setattr(config, "MODEL_DIR", tmp_path / "models")
     monkeypatch.setattr(config, "COUNTS_FILE", tmp_path / "data" / "counts.parquet")
     monkeypatch.setattr(config, "SITES_FILE", tmp_path / "data" / "sites.parquet")
