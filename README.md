@@ -4,6 +4,8 @@ Hourly forecasts of bicycle traffic at the 16 automatic counting stations in Fre
 
 The project downloads the city's open counting data and weather, trains a gradient-boosted model on more than ten years of hourly counts, and serves the forecasts through an API and a map. Every forecast is stored, so once the real counts are published the model is also scored on what it actually predicted.
 
+**Live map:** [akifugudur.github.io/freiburg-bike-forecast](https://akifugudur.github.io/freiburg-bike-forecast/), updated every morning.
+
 ![Map and forecast for Wiwilibrücke](docs/screenshot.png)
 
 ## Results
