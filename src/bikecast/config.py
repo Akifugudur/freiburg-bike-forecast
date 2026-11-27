@@ -18,6 +18,8 @@ SITES_FILE = DATA_DIR / "sites.parquet"
 WEATHER_FILE = DATA_DIR / "weather.parquet"
 SCHOOL_HOLIDAYS_FILE = DATA_DIR / "school_holidays.parquet"
 MODEL_FILE = MODEL_DIR / "model.txt"
+QUANTILE_FILES = {"lower": MODEL_DIR / "model_q10.txt", "upper": MODEL_DIR / "model_q90.txt"}
+INTERVAL_FILE = MODEL_DIR / "interval.json"
 METRICS_FILE = MODEL_DIR / "metrics.json"
 
 TIMEZONE = "Europe/Berlin"

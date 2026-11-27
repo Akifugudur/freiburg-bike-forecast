@@ -7,6 +7,8 @@ with forecast weather and data that is a day or two old.
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import lightgbm as lgb
@@ -14,13 +16,30 @@ import numpy as np
 import pandas as pd
 
 from . import config, features
+from .train import apply_offsets
 
 HORIZON_HOURS = 48
 ACTIVE_DAYS = 14
 
 
-def load_model() -> lgb.Booster:
-    return lgb.Booster(model_file=str(config.MODEL_FILE))
+@dataclass
+class Models:
+    """The point forecast and, when trained, the 10 % / 90 % range around it."""
+
+    median: lgb.Booster
+    lower: lgb.Booster | None = None
+    upper: lgb.Booster | None = None
+    offsets: dict | None = None
+
+
+def load_models() -> Models:
+    models = Models(lgb.Booster(model_file=str(config.MODEL_FILE)))
+    files = config.QUANTILE_FILES
+    if all(f.exists() for f in files.values()) and config.INTERVAL_FILE.exists():
+        models.lower = lgb.Booster(model_file=str(files["lower"]))
+        models.upper = lgb.Booster(model_file=str(files["upper"]))
+        models.offsets = json.loads(config.INTERVAL_FILE.read_text(encoding="utf-8"))
+    return models
 
 
 def active_sites(sites: pd.DataFrame, counts: pd.DataFrame) -> list[int]:
@@ -31,7 +50,7 @@ def active_sites(sites: pd.DataFrame, counts: pd.DataFrame) -> list[int]:
 
 
 def forecast(
-    model: lgb.Booster,
+    models: Models,
     counts: pd.DataFrame,
     weather: pd.DataFrame,
     sites: pd.DataFrame,
@@ -47,11 +66,18 @@ def forecast(
     rows = pd.DataFrame(
         [(s, t) for s in ids for t in stamps], columns=["site_id", "timestamp"]
     )
+    model = models.median
     categories = model.pandas_categorical[0] if model.pandas_categorical else None
     table = features.build(rows, counts, weather, school_holidays, categories)
-    prediction = model.predict(table[features.FEATURES])
+    X = table[features.FEATURES]
+    median = np.clip(model.predict(X), 0, None)
     out = rows.copy()
-    out["forecast"] = np.clip(prediction, 0, None).round(1)
+    out["forecast"] = median.round(1)
+    if models.lower is not None and models.upper is not None:
+        lower, upper = apply_offsets(median, models.lower.predict(X), models.upper.predict(X),
+                                     models.offsets or {"lower": 0.0, "upper": 0.0})
+        out["lower"] = lower.round(1)
+        out["upper"] = upper.round(1)
     out["issued_at"] = now
     return out
 
@@ -81,10 +107,18 @@ def score(counts: pd.DataFrame) -> dict | None:
     if joined.empty:
         return None
     err = (joined["count"] - joined["forecast"]).abs().sum()
-    return {
+    result = {
         "hours_scored": len(joined),
         "runs": len(files),
         "from": joined["timestamp"].min().isoformat(),
         "to": joined["timestamp"].max().isoformat(),
         "wape": float(err / joined["count"].sum()) if joined["count"].sum() else None,
+        "coverage": None,
     }
+    # Older runs were stored without a range.
+    if {"lower", "upper"} <= set(joined.columns):
+        ranged = joined.dropna(subset=["lower", "upper"])
+        if len(ranged):
+            inside = ranged["count"].between(ranged["lower"], ranged["upper"])
+            result["coverage"] = float(inside.mean())
+    return result

@@ -23,7 +23,8 @@ def cmd_train(_: argparse.Namespace) -> None:
     from . import train
 
     metrics = train.run()
-    keys = ("test_period", "hourly", "daily_wape", "model_wape_by_school", "ablation")
+    keys = ("test_period", "hourly", "daily_wape", "model_wape_by_school", "ablation",
+            "interval")
     print(json.dumps({k: metrics[k] for k in keys}, indent=2))
 
 
@@ -32,7 +33,7 @@ def cmd_forecast(_: argparse.Namespace) -> None:
 
     counts = pd.read_parquet(config.COUNTS_FILE)
     fc = predict.forecast(
-        predict.load_model(),
+        predict.load_models(),
         counts,
         pd.read_parquet(config.WEATHER_FILE),
         pd.read_parquet(config.SITES_FILE),

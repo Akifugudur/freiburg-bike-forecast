@@ -102,10 +102,15 @@ def site_detail(site_id: int, days: int = Query(7, ge=1, le=60)) -> dict:
     series = series[series["timestamp"] > since]
 
     fc = store.forecast()
-    forecast = [] if fc is None else [
-        {"t": _iso(r.timestamp), "forecast": r.forecast}
-        for r in fc[fc["site_id"] == site_id].itertuples()
-    ]
+    forecast = []
+    if fc is not None:
+        mine = fc[fc["site_id"] == site_id]
+        has_range = {"lower", "upper"} <= set(mine.columns)
+        for r in mine.itertuples():
+            point = {"t": _iso(r.timestamp), "forecast": r.forecast}
+            if has_range:
+                point |= {"lower": r.lower, "upper": r.upper}
+            forecast.append(point)
     s = row.iloc[0]
     return {
         "site_id": site_id,

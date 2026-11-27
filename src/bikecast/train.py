@@ -14,6 +14,9 @@ from . import config, features, school
 
 log = logging.getLogger(__name__)
 
+# Quantiles for the forecast range: together an 80 % interval.
+QUANTILES = {"lower": 0.1, "upper": 0.9}
+
 # Feature groups left out one at a time to measure what each contributes.
 ABLATIONS = {
     "without school holidays": ["is_school_holiday"],
@@ -84,8 +87,10 @@ def fit(
     valid: pd.DataFrame | None,
     rounds: int = 3000,
     columns: list[str] | None = None,
+    params: dict | None = None,
 ) -> lgb.Booster:
     columns = columns or features.FEATURES
+    params = params or PARAMS
     dtrain = lgb.Dataset(train[columns], train[features.TARGET],
                          categorical_feature=[c for c in features.CATEGORICAL if c in columns])
     callbacks = []
@@ -93,8 +98,59 @@ def fit(
     if valid is not None:
         valid_sets = [lgb.Dataset(valid[columns], valid[features.TARGET], reference=dtrain)]
         callbacks.append(lgb.early_stopping(100, verbose=False))
-    return lgb.train(PARAMS, dtrain, num_boost_round=rounds,
+    return lgb.train(params, dtrain, num_boost_round=rounds,
                      valid_sets=valid_sets, callbacks=callbacks)
+
+
+def quantile_params(alpha: float) -> dict:
+    return PARAMS | {"objective": "quantile", "alpha": alpha, "metric": "quantile"}
+
+
+def evaluate_interval(test: pd.DataFrame, lower: np.ndarray, upper: np.ndarray) -> dict:
+    """How often the real count fell inside the forecast range, and how wide it was."""
+    actual = test["count"].to_numpy()
+    inside = (actual >= lower) & (actual <= upper)
+    rainy = (test["precip"] >= 0.5).to_numpy()
+    return {
+        "nominal": QUANTILES["upper"] - QUANTILES["lower"],
+        "coverage": float(inside.mean()),
+        "below": float((actual < lower).mean()),
+        "above": float((actual > upper).mean()),
+        "coverage_rain": float(inside[rainy].mean()),
+        "coverage_dry": float(inside[~rainy].mean()),
+        # Width relative to traffic, so busy and quiet stations are comparable.
+        "relative_width": float((upper - lower).sum() / actual.sum()),
+    }
+
+
+def conformal_offsets(actual: np.ndarray, median: np.ndarray, lower: np.ndarray,
+                      upper: np.ndarray) -> dict:
+    """Split-conformal calibration of the quantile range, one side at a time.
+
+    On hours the models were not trained on, measure how far the real count fell
+    outside each bound, relative to the forecast. The offsets that would have put
+    exactly 10 % of hours below and 10 % above are then applied to new forecasts.
+    """
+    scale = np.maximum(median, 1.0)
+    n = len(actual)
+    level = min(1.0, (1 - QUANTILES["lower"]) * (n + 1) / n)
+    return {
+        "lower": float(np.quantile((lower - actual) / scale, level)),
+        "upper": float(np.quantile((actual - upper) / scale, level)),
+    }
+
+
+def apply_offsets(median: np.ndarray, lower: np.ndarray, upper: np.ndarray, offsets: dict):
+    scale = np.maximum(median, 1.0)
+    return order_interval(median, lower - offsets["lower"] * scale,
+                          upper + offsets["upper"] * scale)
+
+
+def order_interval(median: np.ndarray, lower: np.ndarray, upper: np.ndarray):
+    """Separately trained quantile models can cross; keep lower <= median <= upper."""
+    lower = np.clip(np.minimum(lower, median), 0, None)
+    upper = np.maximum(upper, median)
+    return lower, upper
 
 
 def evaluate(test: pd.DataFrame, prediction: np.ndarray, names: dict[int, str]) -> dict:
@@ -186,10 +242,36 @@ def run() -> dict:
     }
     metrics["ablation"] = ablation(split, metrics["hourly"]["LightGBM"]["wape"], holiday)
 
-    # The served model sees all data, including the test period.
-    final = fit(table, None, rounds=model.best_iteration or 1000)
+    # A range around the forecast: the 10 % and 90 % quantiles.
+    test_bounds, valid_bounds, rounds = {}, {}, {}
+    for name, alpha in QUANTILES.items():
+        q_model = fit(split.train, split.valid, params=quantile_params(alpha))
+        test_bounds[name] = q_model.predict(split.test[features.FEATURES])
+        valid_bounds[name] = q_model.predict(split.valid[features.FEATURES])
+        rounds[name] = q_model.best_iteration or 1000
+
+    raw = order_interval(prediction, test_bounds["lower"], test_bounds["upper"])
+    offsets = conformal_offsets(split.valid["count"].to_numpy(),
+                                model.predict(split.valid[features.FEATURES]),
+                                valid_bounds["lower"], valid_bounds["upper"])
+    calibrated = apply_offsets(prediction, test_bounds["lower"], test_bounds["upper"], offsets)
+    metrics["interval"] = {
+        "quantile models": evaluate_interval(split.test, *raw),
+        "calibrated": evaluate_interval(split.test, *calibrated),
+        "offsets": offsets,
+    }
+    log.info("80 %% range covers %.1f %% of test hours (%.1f %% before calibration)",
+             100 * metrics["interval"]["calibrated"]["coverage"],
+             100 * metrics["interval"]["quantile models"]["coverage"])
+
+    # The served models see all data, including the test period.
     config.MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    final = fit(table, None, rounds=model.best_iteration or 1000)
     final.save_model(str(config.MODEL_FILE))
+    for name, alpha in QUANTILES.items():
+        fit(table, None, rounds=rounds[name], params=quantile_params(alpha)).save_model(
+            str(config.QUANTILE_FILES[name]))
+    config.INTERVAL_FILE.write_text(json.dumps(offsets), encoding="utf-8")
     config.METRICS_FILE.write_text(json.dumps(metrics, indent=2, ensure_ascii=False),
                                    encoding="utf-8")
     return metrics

@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
@@ -40,6 +41,10 @@ def trained(data_home):
     table = features.build(counts, counts, weather, school, [1, 2]).dropna(subset=["lag_168"])
     config.MODEL_DIR.mkdir()
     train.fit(table, None, rounds=30).save_model(str(config.MODEL_FILE))
+    for name, alpha in train.QUANTILES.items():
+        train.fit(table, None, rounds=30, params=train.quantile_params(alpha)).save_model(
+            str(config.QUANTILE_FILES[name]))
+    config.INTERVAL_FILE.write_text(json.dumps({"lower": 0.05, "upper": 0.05}))
     config.METRICS_FILE.write_text(json.dumps({"hourly": {}}))
     return counts, weather, sites, school
 
@@ -48,7 +53,7 @@ def test_forecast_covers_the_next_48_hours_for_each_station(trained):
     counts, weather, sites, school = trained
     now = pd.Timestamp("2026-07-01 10:20", tz="UTC")
 
-    fc = predict.forecast(predict.load_model(), counts, weather, sites, school, now=now)
+    fc = predict.forecast(predict.load_models(), counts, weather, sites, school, now=now)
 
     assert sorted(fc["site_id"].unique()) == [1, 2]
     assert fc["timestamp"].min() == pd.Timestamp("2026-07-01 11:00", tz="UTC")
@@ -57,22 +62,61 @@ def test_forecast_covers_the_next_48_hours_for_each_station(trained):
     # Rush hour should be busier than the middle of the night.
     one = fc[fc["site_id"] == 1].set_index(fc[fc["site_id"] == 1]["timestamp"].dt.hour)
     assert one.loc[6, "forecast"].max() > one.loc[1, "forecast"].max()
+    # The range always contains the forecast and never goes below zero.
+    assert (fc["lower"] <= fc["forecast"]).all()
+    assert (fc["forecast"] <= fc["upper"]).all()
+    assert (fc["lower"] >= 0).all()
+
+
+def test_forecast_without_range_models_still_works(trained):
+    counts, weather, sites, school = trained
+    config.QUANTILE_FILES["lower"].unlink()
+
+    fc = predict.forecast(predict.load_models(), counts, weather, sites, school,
+                          now=pd.Timestamp("2026-07-01 10:20", tz="UTC"))
+
+    assert "lower" not in fc.columns
+    assert len(fc) == 96
+
+
+def test_conformal_offsets_reach_the_target_coverage():
+    rng = np.random.default_rng(0)
+    median = rng.uniform(50, 500, 20_000)
+    actual = rng.poisson(median)
+    # Deliberately far too narrow a range: it misses most hours.
+    lower, upper = median * 0.99, median * 1.01
+
+    offsets = train.conformal_offsets(actual, median, lower, upper)
+    lo, hi = train.apply_offsets(median, lower, upper, offsets)
+
+    fresh = rng.poisson(median)
+    assert np.mean(fresh < lo) == pytest.approx(0.10, abs=0.015)
+    assert np.mean(fresh > hi) == pytest.approx(0.10, abs=0.015)
+
+
+def test_crossing_quantiles_are_put_in_order():
+    lo, hi = train.order_interval(np.array([10.0, 0.0]), np.array([12.0, -3.0]),
+                                  np.array([8.0, 1.0]))
+    assert lo.tolist() == [10.0, 0.0]
+    assert hi.tolist() == [10.0, 1.0]
 
 
 def test_logged_forecasts_are_scored_once_counts_arrive(trained):
     counts, weather, sites, school = trained
     issued = pd.Timestamp("2026-06-28 00:00", tz="UTC")
-    predict.save(predict.forecast(predict.load_model(), counts, weather, sites, school, now=issued))
+    fc = predict.forecast(predict.load_models(), counts, weather, sites, school, now=issued)
+    predict.save(fc)
 
     result = predict.score(counts)
 
     assert result["hours_scored"] == 2 * 48
     assert 0 <= result["wape"] < 1
+    assert 0 <= result["coverage"] <= 1
 
 
 def test_api(trained):
     counts, weather, sites, school = trained
-    predict.save(predict.forecast(predict.load_model(), counts, weather, sites, school,
+    predict.save(predict.forecast(predict.load_models(), counts, weather, sites, school,
                                   now=pd.Timestamp("2026-07-01 00:00", tz="UTC")))
     client = TestClient(api.app)
 
@@ -94,7 +138,7 @@ def test_static_export_matches_the_api(trained):
     from bikecast import export
 
     counts, weather, sites, school = trained
-    predict.save(predict.forecast(predict.load_model(), counts, weather, sites, school,
+    predict.save(predict.forecast(predict.load_models(), counts, weather, sites, school,
                                   now=pd.Timestamp("2026-07-01 00:00", tz="UTC")))
 
     out = export.export()

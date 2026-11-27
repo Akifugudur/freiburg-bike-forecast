@@ -34,6 +34,8 @@
   .legend span::before { content: ""; display: inline-block; width: 18px; height: 3px;
                          margin-right: 6px; vertical-align: middle; background: var(--accent); }
   .legend span.fc::before { background: var(--forecast); }
+  .legend span.range::before { height: 10px; background: rgba(217, 130, 43, 0.25); }
+  .legend span[hidden] { display: none; }
   .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
   .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
   .stat b { display: block; font-size: 20px; }
@@ -70,6 +72,7 @@
       <p class="sub" id="site-sub"></p>
       <div class="legend">
         <span data-i18n="measured"></span><span class="fc" data-i18n="forecast"></span>
+        <span class="range" id="legend-range" data-i18n="range" hidden></span>
       </div>
       <canvas id="chart" height="240"></canvas>
       <div class="stats" id="stats"></div>
@@ -78,6 +81,7 @@
       <h2 data-i18n="evalTitle"></h2>
       <p class="sub" id="eval-sub"></p>
       <table id="eval"></table>
+      <p class="sub" id="range-note" style="margin:12px 0 0"></p>
     </section>
   </div>
 </main>
@@ -95,6 +99,11 @@ const TEXT = {
     choose: "Zählstelle auf der Karte auswählen",
     measured: "gemessen",
     forecast: "Prognose",
+    range: "80-%-Bereich",
+    rangeNote: (cov, width) =>
+      `Der 80-%-Bereich um die Prognose enthielt im Testzeitraum ${cov} der tatsächlichen Werte ` +
+      `(Ziel: 80 %). Er ist im Mittel ${width} des Verkehrs breit.`,
+    liveRange: (cov) => `Echte Prognosen: ${cov} der Werte lagen im 80-%-Bereich.`,
     issued: (d) => `Prognose vom ${d}`,
     noForecast: "Noch keine Prognose",
     tooltip: (n) => `nächste 24 h: ${n} Räder`,
@@ -126,6 +135,11 @@ const TEXT = {
     choose: "Choose a station on the map",
     measured: "measured",
     forecast: "forecast",
+    range: "80 % range",
+    rangeNote: (cov, width) =>
+      `In the test period, the 80 % range around the forecast contained ${cov} of the real counts ` +
+      `(target: 80 %). On average it is ${width} of the traffic wide.`,
+    liveRange: (cov) => `Live forecasts: ${cov} of counts fell inside the 80 % range.`,
     issued: (d) => `Forecast made ${d}`,
     noForecast: "No forecast yet",
     tooltip: (n) => `next 24 h: ${n} bikes`,
@@ -241,6 +255,8 @@ function renderSite(d) {
 
   const hist = d.history.map((p) => ({ x: +new Date(p.t), y: p.count }));
   const fc = d.forecast.map((p) => ({ x: +new Date(p.t), y: p.forecast }));
+  const hasRange = d.forecast.length && d.forecast[0].upper != null;
+  const band = (key) => d.forecast.map((p) => ({ x: +new Date(p.t), y: p[key] }));
   const data = {
     datasets: [
       { label: t().measured, data: hist, borderColor: "#1f7a4d", pointRadius: 0, borderWidth: 1.5 },
@@ -248,6 +264,15 @@ function renderSite(d) {
         borderDash: [5, 3] },
     ],
   };
+  if (hasRange) {
+    // Upper bound fills down to the lower bound: the 80 % range.
+    data.datasets.push(
+      { label: t().range, data: band("upper"), borderWidth: 0, pointRadius: 0,
+        backgroundColor: "rgba(217,130,43,0.18)", fill: "+1" },
+      { label: t().range, data: band("lower"), borderWidth: 0, pointRadius: 0, fill: false },
+    );
+  }
+  document.getElementById("legend-range").hidden = !hasRange;
   const options = {
     animation: false, parsing: false, locale: t().locale, plugins: { legend: { display: false } },
     scales: {
@@ -288,6 +313,12 @@ function renderMetrics(m) {
             `<td class="num">${pct(m.live.wape)}</td><td class="num">–</td></tr>`;
   }
   document.getElementById("eval").innerHTML = rows;
+
+  const notes = [];
+  const iv = e.interval && e.interval.calibrated;
+  if (iv) notes.push(t().rangeNote(pct(iv.coverage), pct(iv.relative_width)));
+  if (m.live && m.live.coverage != null) notes.push(t().liveRange(pct(m.live.coverage)));
+  document.getElementById("range-note").textContent = notes.join(" ");
 }
 
 applyLanguage();

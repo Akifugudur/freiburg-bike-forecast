@@ -40,6 +40,20 @@ To measure what each group of features contributes, the model is retrained witho
 
 `bikecast train` runs this comparison every time and saves it in `models/metrics.json`.
 
+### Forecast range
+
+A single number hides how sure the model is, so every forecast comes with an 80 % range. Two extra LightGBM models predict the 10 % and 90 % quantiles. The map shows the range as a band around the forecast.
+
+The raw quantile models were too confident on the test period: only 74.9 % of real counts fell inside the range, and 19.5 % fell below it. The range is therefore calibrated with split-conformal prediction. On the 30 validation days, the code measures how far real counts fell outside each bound, relative to the forecast, and widens each side until exactly 10 % of hours fall outside it. The models are not trained on these validation days.
+
+| | Inside the range | Below | Above | Average width |
+|---|---:|---:|---:|---:|
+| Quantile models | 74.9 % | 19.5 % | 5.7 % | 41 % of traffic |
+| **Calibrated** | **84.1 %** | **11.5 %** | **4.4 %** | **51 % of traffic** |
+| Target | 80 % | 10 % | 10 % | |
+
+After calibration the range errs on the safe side. It is least reliable in rain, where it contains 72.6 % of counts. The forecast log also checks the range on live forecasts.
+
 ## What drives cycling in Freiburg
 
 Thirteen years of hourly counts also tell a story. The charts are made by [`analysis/insights.py`](analysis/insights.py) from the same data.
@@ -105,7 +119,7 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
 bikecast update     # download counts (about 170 files) and weather
-bikecast train      # train, evaluate, write models/metrics.json
+bikecast train      # train, evaluate, write models/ (about 2 minutes)
 bikecast forecast   # forecast the next 48 hours and score earlier forecasts
 bikecast serve      # http://127.0.0.1:8000
 bikecast export     # or: write the map and its data as a static site to site/
@@ -115,7 +129,7 @@ The map is in German by default, with an English switch.
 
 ### Daily updates
 
-The [`Daily forecast`](.github/workflows/daily.yml) workflow runs every morning at 05:30 UTC, after MobiData BW has refreshed its data. Training takes about 15 seconds, so the model is retrained every day instead of being stored. Each run does the following:
+The [`Daily forecast`](.github/workflows/daily.yml) workflow runs every morning at 05:30 UTC, after MobiData BW has refreshed its data. Training takes about two minutes, including the comparison runs, so the models are retrained every day instead of being stored. Each run does the following:
 
 1. Downloads the new counts and weather.
 2. Retrains the model and forecasts the next 48 hours.
@@ -174,7 +188,7 @@ tests/
 
 - **University terms** are not a feature yet. The university does not publish its lecture periods in a machine-readable form.
 - **One weather point** is used for the whole city. That is fine for the city centre, less so for the stations in the surrounding villages.
-- **Uncertainty.** The forecast is a single number. Quantile models would give a range, which is more honest on rainy days.
+- **Calibration period.** The range is calibrated on the 30 days before the test period, in early summer. A longer or rolling calibration window would follow the seasons better.
 
 ## Data and licences
 

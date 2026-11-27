@@ -47,5 +47,10 @@ def data_home(tmp_path, monkeypatch):
                         tmp_path / "data" / "school_holidays.parquet")
     monkeypatch.setattr(config, "MODEL_FILE", tmp_path / "models" / "model.txt")
     monkeypatch.setattr(config, "METRICS_FILE", tmp_path / "models" / "metrics.json")
+    monkeypatch.setattr(config, "QUANTILE_FILES", {
+        "lower": tmp_path / "models" / "model_q10.txt",
+        "upper": tmp_path / "models" / "model_q90.txt",
+    })
+    monkeypatch.setattr(config, "INTERVAL_FILE", tmp_path / "models" / "interval.json")
     (tmp_path / "data").mkdir()
     return tmp_path
