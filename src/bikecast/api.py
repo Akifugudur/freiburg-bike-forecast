@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -61,6 +62,43 @@ def _iso(ts: pd.Timestamp) -> str:
     return ts.tz_convert(config.TIMEZONE).isoformat()
 
 
+EFFECT_COLUMNS = [f"effect_{g}" for g in predict.EFFECT_GROUPS]
+
+
+def explain(fc: pd.DataFrame, hours: int = 24) -> dict | None:
+    """Why the next ``hours`` look the way they do, for one station.
+
+    Each effect is how much the total for these hours changes because of that
+    group of features: the forecast total divided by the total without the
+    group's effect, minus one. Weather is always shown; holidays only when one
+    falls in these hours, since otherwise their effect is just "a normal day".
+    ``usual`` is the total with all shown effects removed.
+    """
+    if not set(EFFECT_COLUMNS) <= set(fc.columns) or fc.empty:
+        return None
+    first = fc[fc["timestamp"] < fc["timestamp"].min() + pd.Timedelta(hours=hours)]
+    total = first["forecast"].sum()
+    if total <= 0:
+        return None
+    shown = ["temp", "rain", "wind"]
+    if first["is_holiday"].any():
+        shown.append("holiday")
+    if first["is_school_holiday"].any():
+        shown.append("school")
+    columns = [f"effect_{g}" for g in shown]
+    usual = (first["forecast"] * np.exp(-first[columns].sum(axis=1))).sum()
+    return {
+        "hours": len(first),
+        "forecast": round(float(total)),
+        "usual": round(float(usual)),
+        "effects": {
+            g: round(float(total / (first["forecast"] * np.exp(-first[f"effect_{g}"])).sum()
+                           - 1), 4)
+            for g in shown
+        },
+    }
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
@@ -106,10 +144,14 @@ def site_detail(site_id: int, days: int = Query(7, ge=1, le=60)) -> dict:
     if fc is not None:
         mine = fc[fc["site_id"] == site_id]
         has_range = {"lower", "upper"} <= set(mine.columns)
+        has_effects = set(EFFECT_COLUMNS) <= set(mine.columns)
         for r in mine.itertuples():
             point = {"t": _iso(r.timestamp), "forecast": r.forecast}
             if has_range:
                 point |= {"lower": r.lower, "upper": r.upper}
+            if has_effects:
+                point["effects"] = {g: round(float(np.exp(getattr(r, f"effect_{g}")) - 1), 3)
+                                    for g in predict.EFFECT_GROUPS}
             forecast.append(point)
     s = row.iloc[0]
     return {
@@ -122,6 +164,7 @@ def site_detail(site_id: int, days: int = Query(7, ge=1, le=60)) -> dict:
             for t, c in zip(series["timestamp"], series["count"], strict=True)
         ],
         "forecast": forecast,
+        "explanation": None if fc is None else explain(fc[fc["site_id"] == site_id]),
         "issued_at": None if fc is None else _iso(fc["issued_at"].iloc[0]),
     }
 

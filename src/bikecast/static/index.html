@@ -40,6 +40,19 @@
   .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
   .stat b { display: block; font-size: 20px; }
   .stat small { color: var(--muted); }
+  .why { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .why[hidden] { display: none; }
+  .why h3 { margin: 0 0 4px; font-size: 15px; }
+  .why-row { display: grid; grid-template-columns: 110px 1fr 64px; align-items: center; gap: 10px;
+             font-size: 14px; padding: 3px 0; }
+  .why-row .val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .why-bar { position: relative; height: 12px; }
+  .why-bar::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px;
+                     border-left: 1px solid var(--muted); }
+  .why-bar i { position: absolute; top: 0; bottom: 0; border-radius: 2px; }
+  .why-bar i.up { left: 50%; background: var(--accent); }
+  .why-bar i.down { right: 50%; background: var(--forecast); }
+  .why .sub:last-child { margin: 10px 0 0; font-size: 12px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
   td, th { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -76,6 +89,12 @@
       </div>
       <canvas id="chart" height="240"></canvas>
       <div class="stats" id="stats"></div>
+      <div class="why" id="why" hidden>
+        <h3 data-i18n="whyTitle"></h3>
+        <p class="sub" id="why-sub"></p>
+        <div id="why-rows"></div>
+        <p class="sub" data-i18n="whyNote"></p>
+      </div>
     </section>
     <section class="panel" style="margin-top:16px">
       <h2 data-i18n="evalTitle"></h2>
@@ -112,6 +131,15 @@ const TEXT = {
     next24: "Räder, nächste 24 h",
     peak: (t) => `Spitzenstunde ${t}`,
     perDay: "Räder pro Tag, letzte Woche",
+    whyTitle: "Warum diese Prognose?",
+    whySub: (usual, fc) =>
+      `Bei durchschnittlichem Wetter wären es in den nächsten 24 Stunden etwa ${usual} Räder, ` +
+      `vorhergesagt sind ${fc}. So wirken sich die einzelnen Einflüsse aus:`,
+    whyNote: "Berechnet aus dem Modell (SHAP-Werte), im Vergleich mit den durchschnittlichen " +
+      "Bedingungen in den Trainingsdaten. Bewegen Sie die Maus über die Prognose, um die Werte " +
+      "für einzelne Stunden zu sehen.",
+    effects: { temp: "Temperatur", rain: "Niederschlag", wind: "Wind", holiday: "Feiertag",
+               school: "Schulferien" },
     evalTitle: "Wie gut ist das Modell?",
     evalSub: (from, to, n) =>
       `Testzeitraum ${from} – ${to}, ${n} Stationsstunden, die das Modell beim Training nicht gesehen hat. ` +
@@ -150,6 +178,14 @@ const TEXT = {
     next24: "bikes, next 24 h",
     peak: (t) => `peak hour ${t}`,
     perDay: "bikes per day, last week",
+    whyTitle: "Why this forecast?",
+    whySub: (usual, fc) =>
+      `With average weather, about ${usual} bikes would pass in the next 24 hours; ` +
+      `the forecast is ${fc}. This is what each factor adds:`,
+    whyNote: "Computed from the model (SHAP values), compared with average conditions in the " +
+      "training data. Hover over the forecast to see the values for single hours.",
+    effects: { temp: "Temperature", rain: "Rain", wind: "Wind", holiday: "Public holiday",
+               school: "School holidays" },
     evalTitle: "How good is the model?",
     evalSub: (from, to, n) =>
       `Test period ${from} – ${to}, ${n} station-hours the model did not see in training. ` +
@@ -278,7 +314,27 @@ function renderSite(d) {
   }
   document.getElementById("legend-range").hidden = !hasRange;
   const options = {
-    animation: false, parsing: false, locale: t().locale, plugins: { legend: { display: false } },
+    animation: false, parsing: false, locale: t().locale,
+    interaction: { mode: "nearest", axis: "x", intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        filter: (item) => item.datasetIndex < 2,
+        callbacks: {
+          title: (items) => dateTime(items[0].parsed.x, { weekday: "short", day: "numeric",
+                                                          hour: "2-digit", minute: "2-digit" }),
+          label: (item) => `${item.dataset.label}: ${num(Math.round(item.parsed.y))}`,
+          afterBody: (items) => {
+            const item = items.find((i) => i.datasetIndex === 1);
+            const effects = item && d.forecast[item.dataIndex].effects;
+            if (!effects) return [];
+            return Object.entries(effects)
+              .filter(([, v]) => Math.abs(v) >= 0.03)
+              .map(([k, v]) => `${t().effects[k]}: ${signedPct(v)}`);
+          },
+        },
+      },
+    },
     scales: {
       x: { type: "linear", ticks: { maxTicksLimit: 10,
            callback: (v) => new Date(v).toLocaleDateString(t().locale, { weekday: "short", day: "numeric" }) } },
@@ -295,6 +351,28 @@ function renderSite(d) {
     <div class="stat"><b>${num(Math.round(sum(fc.slice(0, 24))))}</b><small>${t().next24}</small></div>
     <div class="stat"><b>${num(Math.round(peak.y))}</b><small>${t().peak(peakTime)}</small></div>
     <div class="stat"><b>${num(Math.round(sum(hist) / 7))}</b><small>${t().perDay}</small></div>`;
+  renderWhy(d.explanation);
+}
+
+function signedPct(v) {
+  const s = new Intl.NumberFormat(t().locale, { style: "percent", maximumFractionDigits: 0,
+                                                signDisplay: "exceptZero" }).format(v);
+  return s.replace("-", "−");
+}
+
+function renderWhy(e) {
+  const box = document.getElementById("why");
+  box.hidden = !e;
+  if (!e) return;
+  document.getElementById("why-sub").textContent = t().whySub(num(e.usual), num(e.forecast));
+  const entries = Object.entries(e.effects);
+  const scale = Math.max(0.2, ...entries.map(([, v]) => Math.abs(v)));
+  document.getElementById("why-rows").innerHTML = entries.map(([k, v]) => {
+    const width = (50 * Math.abs(v)) / scale;
+    return `<div class="why-row"><span>${t().effects[k]}</span>` +
+           `<span class="why-bar"><i class="${v >= 0 ? "up" : "down"}" style="width:${width}%"></i></span>` +
+           `<span class="val">${signedPct(v)}</span></div>`;
+  }).join("");
 }
 
 async function loadMetrics() {

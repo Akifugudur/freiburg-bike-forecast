@@ -79,6 +79,12 @@ The first version calibrated once, on the 30 days before the test period. How we
 
 All rows use the weather forecast from one day ahead. Rolling calibration brings the upper side to the target and shrinks the gap at the lower side from 9 to under 4 points, for a range only 3 points wider. It still falls short in rain (50.5 % coverage), when traffic drops more than the forecast weather suggests. The forecast log also checks the range on live forecasts.
 
+### Why this forecast?
+
+The map explains each forecast. For the next 24 hours of the chosen station it shows how much the temperature, rain and wind change the forecast, and holidays when one falls in that time. Hovering over the forecast line shows the same for single hours. A cold November day, for example, reads: about 3,700 bikes with average weather, 3,200 forecast, temperature −14 %.
+
+The numbers are SHAP values, which LightGBM computes exactly for tree models (`pred_contrib`). With the Poisson objective the model predicts the exponential of the sum of all contributions, so each group of features multiplies the forecast by a factor, and the factors can be read as percentages. Everything that is not shown (station, time of day and week, season, recent counts) makes up the usual level. A test checks that the contributions add up to the prediction.
+
 ## What drives cycling in Freiburg
 
 Thirteen years of hourly counts also tell a story. The charts are made by [`analysis/insights.py`](analysis/insights.py) from the same data.
@@ -168,7 +174,7 @@ Setup for a fork: under *Settings → Pages*, set the source to *GitHub Actions*
 | Method | Path | |
 |---|---|---|
 | GET | `/api/sites` | Stations with location and forecast total for the next 24 h |
-| GET | `/api/sites/{id}?days=7` | Measured counts for the last days and the hourly forecast |
+| GET | `/api/sites/{id}?days=7` | Measured counts for the last days, the hourly forecast with its range and effects, and the explanation for the next 24 h |
 | GET | `/api/metrics` | Test results and the accuracy of logged forecasts |
 | GET | `/docs` | Interactive API documentation |
 
@@ -185,7 +191,8 @@ The tests run on synthetic data and need no network. They cover:
 - outage removal
 - that the lag features never look less than four days back
 - the time split
-- the backtest with forecast weather
+- the backtest with forecast weather and the rolling calibration
+- that the explanations add up to the forecast
 - the forecast horizon
 - scoring of logged forecasts
 - the API

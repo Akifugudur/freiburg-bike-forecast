@@ -21,6 +21,17 @@ from .train import apply_offsets
 HORIZON_HOURS = 48
 ACTIVE_DAYS = 14
 
+# Features whose effect on a forecast is shown on the map. Everything else
+# (station, time of day and week, season, recent counts) makes up the usual
+# level for that hour.
+EFFECT_GROUPS = {
+    "temp": ["temp"],
+    "rain": ["precip", "precip_3h"],
+    "wind": ["wind"],
+    "holiday": ["is_holiday", "is_christmas_break"],
+    "school": ["is_school_holiday"],
+}
+
 
 @dataclass
 class Models:
@@ -78,8 +89,27 @@ def forecast(
                                      models.offsets or {"lower": 0.0, "upper": 0.0})
         out["lower"] = lower.round(1)
         out["upper"] = upper.round(1)
+    out = out.join(effects(model, X))
+    out["is_holiday"] = (table["is_holiday"] | table["is_christmas_break"]).to_numpy()
+    out["is_school_holiday"] = table["is_school_holiday"].to_numpy()
     out["issued_at"] = now
     return out
+
+
+def effects(model: lgb.Booster, X: pd.DataFrame) -> pd.DataFrame:
+    """What each group of features adds to the forecast, on the log scale.
+
+    With the Poisson objective the model predicts ``exp(sum of contributions)``,
+    so ``exp(effect) - 1`` is the relative change caused by a group, compared
+    with average conditions in the training data (SHAP values, computed exactly
+    for trees by LightGBM).
+    """
+    contrib = pd.DataFrame(model.predict(X, pred_contrib=True)[:, :-1],
+                           columns=model.feature_name(), index=X.index)
+    return pd.DataFrame({
+        f"effect_{group}": contrib[columns].sum(axis=1).astype("float32")
+        for group, columns in EFFECT_GROUPS.items()
+    })
 
 
 def save(fc: pd.DataFrame) -> None:

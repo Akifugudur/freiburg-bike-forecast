@@ -68,6 +68,40 @@ def test_forecast_covers_the_next_48_hours_for_each_station(trained):
     assert (fc["lower"] >= 0).all()
 
 
+def test_effects_explain_the_forecast(trained):
+    counts, weather, sites, school = trained
+    models = predict.load_models()
+    # 2 June 2026 is the first day of the synthetic school holidays.
+    fc = predict.forecast(models, counts, weather, sites, school,
+                          now=pd.Timestamp("2026-06-01 10:30", tz="UTC"))
+
+    # The model is exp(bias + contributions): removing every effect leaves the
+    # part explained by station, time and recent counts, never a negative count.
+    columns = [f"effect_{g}" for g in predict.EFFECT_GROUPS]
+    assert fc[columns].notna().all().all()
+    assert fc["is_school_holiday"].any() and not fc["is_school_holiday"].all()
+
+    explanation = api.explain(fc[fc["site_id"] == 1])
+    assert explanation["hours"] == 24
+    assert set(explanation["effects"]) == {"temp", "rain", "wind", "school"}
+    one = fc[(fc["site_id"] == 1)].head(24)
+    usual = (one["forecast"] * np.exp(-one[["effect_temp", "effect_rain", "effect_wind",
+                                            "effect_school"]].sum(axis=1))).sum()
+    assert explanation["usual"] == round(usual)
+    assert explanation["forecast"] == round(one["forecast"].sum())
+
+
+def test_effects_add_up_to_the_prediction(trained):
+    counts, weather, sites, school = trained
+    model = predict.load_models().median
+    table = features.build(counts.head(500), counts, weather, school, [1, 2])
+    X = table[features.FEATURES]
+    contrib = model.predict(X, pred_contrib=True)
+    assert np.exp(contrib.sum(axis=1)) == pytest.approx(model.predict(X))
+    assert list(predict.effects(model, X).columns) == [
+        f"effect_{g}" for g in predict.EFFECT_GROUPS]
+
+
 def test_forecast_without_range_models_still_works(trained):
     counts, weather, sites, school = trained
     config.QUANTILE_FILES["lower"].unlink()
@@ -181,6 +215,8 @@ def test_api(trained):
     detail = client.get("/api/sites/1", params={"days": 2}).json()
     assert len(detail["history"]) == 48
     assert len(detail["forecast"]) == 48
+    assert set(detail["forecast"][0]["effects"]) == set(predict.EFFECT_GROUPS)
+    assert detail["explanation"]["hours"] == 24
     assert detail["history"][0]["t"].endswith("+02:00")  # shown in local time
 
     assert client.get("/api/sites/999").status_code == 404
