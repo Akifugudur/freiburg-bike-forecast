@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from . import config, features, school
+from .weather import merge as merge_weather
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ ABLATIONS = {
     "without public holidays and Christmas": ["is_holiday", "is_christmas_break"],
     "without weather": ["temp", "precip", "precip_3h", "wind"],
 }
+WEATHER_COLUMNS = ABLATIONS["without weather"]
 
 PARAMS = {
     "objective": "poisson",
@@ -116,8 +118,8 @@ def evaluate_interval(test: pd.DataFrame, lower: np.ndarray, upper: np.ndarray) 
         "coverage": float(inside.mean()),
         "below": float((actual < lower).mean()),
         "above": float((actual > upper).mean()),
-        "coverage_rain": float(inside[rainy].mean()),
-        "coverage_dry": float(inside[~rainy].mean()),
+        "coverage_rain": float(inside[rainy].mean()) if rainy.any() else None,
+        "coverage_dry": float(inside[~rainy].mean()) if (~rainy).any() else None,
         # Width relative to traffic, so busy and quiet stations are comparable.
         "relative_width": float((upper - lower).sum() / actual.sum()),
     }
@@ -216,6 +218,58 @@ def ablation(split: Split, full_wape: float, holiday: pd.Series) -> dict:
     return results
 
 
+def daily_wape(rows: pd.DataFrame, prediction: np.ndarray) -> float:
+    local_day = rows["timestamp"].dt.tz_convert(config.TIMEZONE).dt.date
+    df = pd.DataFrame({"site_id": rows["site_id"].astype(int), "day": local_day,
+                       "count": rows["count"], "model": prediction})
+    daily = df.groupby(["site_id", "day"])[["count", "model"]].sum()
+    return wape(daily["count"], daily["model"])
+
+
+def evaluate_forecast_weather(test: pd.DataFrame, measured: pd.DataFrame,
+                              past: pd.DataFrame | None, models: dict,
+                              offsets: dict) -> dict | None:
+    """Test again with the weather as it was forecast one and two days ahead.
+
+    The test above gives the model measured weather, which it never has in real
+    use. Here each test hour gets the forecast that was available one or two days
+    before it. Only hours with such a forecast are compared, and the error with
+    measured weather on the same hours is reported alongside. Rain and dry hours
+    are still told apart by the measured rain.
+    """
+    if past is None or past.empty:
+        return None
+    results = {}
+    for lead, forecast in past.groupby("lead_days"):
+        covered = test["timestamp"].isin(forecast["timestamp"]).to_numpy()
+        if not covered.any():
+            continue
+        rows = test[covered]
+        weather = merge_weather(measured, forecast.drop(columns="lead_days"))
+        rebuilt = features.add_weather(rows.drop(columns=WEATHER_COLUMNS), weather)
+        x = rebuilt[features.FEATURES]
+        median = models["median"].predict(x)
+        lower, upper = apply_offsets(median, models["lower"].predict(x),
+                                     models["upper"].predict(x), offsets)
+        with_measured = models["median"].predict(rows[features.FEATURES])
+        rainy = (rows["precip"] >= 0.5).to_numpy()
+        results[f"{lead} day ahead"] = {
+            "hours": int(covered.sum()),
+            "wape": wape(rows["count"], median),
+            "wape_measured_weather": wape(rows["count"], with_measured),
+            "daily_wape": daily_wape(rows, median),
+            "daily_wape_measured_weather": daily_wape(rows, with_measured),
+            "wape_rain": wape(rows.loc[rainy, "count"], median[rainy]) if rainy.any() else None,
+            "wape_rain_measured_weather": (wape(rows.loc[rainy, "count"], with_measured[rainy])
+                                           if rainy.any() else None),
+            "interval": evaluate_interval(rows, lower, upper),
+        }
+        log.info("weather forecast %d day ahead: WAPE %.4f (measured weather %.4f)",
+                 lead, results[f"{lead} day ahead"]["wape"],
+                 results[f"{lead} day ahead"]["wape_measured_weather"])
+    return results or None
+
+
 def run() -> dict:
     table, sites = load_training_table()
     names = pd.read_parquet(config.SITES_FILE).set_index("site_id")["name"].to_dict()
@@ -244,8 +298,10 @@ def run() -> dict:
 
     # A range around the forecast: the 10 % and 90 % quantiles.
     test_bounds, valid_bounds, rounds = {}, {}, {}
+    test_models = {"median": model}
     for name, alpha in QUANTILES.items():
         q_model = fit(split.train, split.valid, params=quantile_params(alpha))
+        test_models[name] = q_model
         test_bounds[name] = q_model.predict(split.test[features.FEATURES])
         valid_bounds[name] = q_model.predict(split.valid[features.FEATURES])
         rounds[name] = q_model.best_iteration or 1000
@@ -263,6 +319,12 @@ def run() -> dict:
     log.info("80 %% range covers %.1f %% of test hours (%.1f %% before calibration)",
              100 * metrics["interval"]["calibrated"]["coverage"],
              100 * metrics["interval"]["quantile models"]["coverage"])
+
+    past = None
+    if config.PAST_FORECASTS_FILE.exists():
+        past = pd.read_parquet(config.PAST_FORECASTS_FILE)
+    metrics["forecast_weather"] = evaluate_forecast_weather(
+        split.test, pd.read_parquet(config.WEATHER_FILE), past, test_models, offsets)
 
     # The served models see all data, including the test period.
     config.MODEL_DIR.mkdir(parents=True, exist_ok=True)

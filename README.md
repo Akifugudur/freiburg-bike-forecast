@@ -1,6 +1,6 @@
 # Freiburg Bike Forecast
 
-Hourly forecasts of bicycle traffic at the 16 automatic counting stations in Freiburg im Breisgau, for the next 48 hours.
+Hourly forecasts of bicycle traffic at the automatic counting stations in Freiburg im Breisgau, for the next 48 hours.
 
 The project downloads the city's open counting data and weather, trains a gradient-boosted model on more than ten years of hourly counts, and serves the forecasts through an API and a map. Every forecast is stored, so once the real counts are published the model is also scored on what it actually predicted.
 
@@ -10,21 +10,37 @@ The project downloads the city's open counting data and weather, trains a gradie
 
 ## Results
 
-The model was tested on the most recent four months of data (6 July – 2 November 2026, 47,022 station-hours) that it never saw during training. It is compared with two simple forecasts that are hard to beat for traffic data.
+The model was tested on the most recent four months of data that it never saw during training. The numbers below are from the run of 27 November 2026: 30 July – 26 November 2026, 38,953 station-hours. (MobiData BW has not yet published 3–16 November, so those days are missing.) The test period moves forward with every daily run, so the [live map](https://akifugudur.github.io/freiburg-bike-forecast/) always shows the latest numbers.
+
+The model is compared with two simple forecasts that are hard to beat for traffic data.
 
 | Method | Hourly WAPE | Daily WAPE |
 |---|---:|---:|
-| Same hour last week | 18.6 % | 13.2 % |
-| Mean of the same hour over the last 4 weeks | 21.5 % | 17.4 % |
-| **LightGBM** | **11.8 %** | **6.6 %** |
+| Same hour last week | 20.2 % | 14.8 % |
+| Mean of the same hour over the last 4 weeks | 24.8 % | 20.7 % |
+| **LightGBM** | **12.9 %** | **7.7 %** |
 
 WAPE is the total absolute error divided by the total number of bikes. It does not blow up at night when counts are close to zero, which plain percentage error does.
 
-- The model is better than "same hour last week" at every station. For example, at Wiwilibrücke, the busiest station with about 450 bikes an hour on average, the hourly error is 8.7 % against 15.4 %.
-- Rainy hours are harder: 22.4 % hourly error, against 11.4 % for dry hours.
-- The quieter stations on the edge of the city are the least accurate (20–32 %). Their counts are small, so random variation weighs more, and most of them have only been counting since December 2025.
+- The model is better than "same hour last week" at every station. For example, at Wiwilibrücke, the busiest station with about 420 bikes an hour on average, the hourly error is 9.4 % against 16.9 %.
+- Rainy hours are harder: 26.2 % hourly error, against 12.4 % for dry hours.
+- The quieter stations on the edge of the city are the least accurate (18–33 %). Their counts are small, so random variation weighs more, and most of them have only been counting since December 2025.
 
-These numbers use measured weather, so they are an upper bound. In real use the model gets a weather *forecast*. The forecast log measures that case, and the map page shows its error next to the test results.
+### With the weather forecast instead of measured weather
+
+The table above gives the model the weather that was actually measured. In real use it only has a weather *forecast*, which is sometimes wrong. To measure that, every test hour is forecast again with the weather as it was predicted one and two days earlier, taken from the [Open-Meteo previous runs API](https://open-meteo.com/en/docs/previous-runs-api). The model itself is unchanged.
+
+| Weather given to the model | Hourly WAPE | Daily WAPE | Rainy hours | Inside 80 % range |
+|---|---:|---:|---:|---:|
+| Measured | 12.9 % | 7.7 % | 26.2 % | 75.6 % |
+| Forecast 1 day ahead | 13.9 % | 8.8 % | 42.4 % | 73.9 % |
+| Forecast 2 days ahead | 13.5 % | 8.3 % | 37.2 % | 75.3 % |
+
+- **The realistic error is about 1 point higher**: 13.5–13.9 % instead of 12.9 %. It is still far below the 20.2 % of "same hour last week".
+- **Rain suffers most.** On rainy hours the error rises from 26 % to 37–42 %, because a forecast often misses when and where a shower falls. On dry hours it rises only from 12.4 % to 12.6–12.9 %. Rainy hours are few, so the two add up to about the same share of the overall loss.
+- The 1-day forecast is not better than the 2-day forecast here. In this period it predicted rain (0.5 mm or more) in 5.5 % of hours, against 7.5 % measured, so it missed more showers. The 2-day forecast predicted 7.6 %.
+
+`bikecast update` downloads these past forecasts and `bikecast train` repeats this comparison on every run.
 
 ### What each feature group adds
 
@@ -32,13 +48,13 @@ To measure what each group of features contributes, the model is retrained witho
 
 | Model | Hourly WAPE | During school holidays |
 |---|---:|---:|
-| All features | **11.8 %** | **12.7 %** |
-| without school holidays | 12.3 % | 13.4 % |
-| without public holidays and Christmas | 12.1 % | 13.0 % |
-| without weather | 15.7 % | 15.9 % |
+| All features | **12.9 %** | **13.1 %** |
+| without school holidays | 13.0 % | 13.3 % |
+| without public holidays and Christmas | 13.1 % | 13.0 % |
+| without weather | 17.1 % | 16.0 % |
 
 - **Weather matters most.** Without it, the error rises by a third.
-- **School holidays** were the last feature added. They lower the error from 12.3 % to 11.8 % overall, and during the holidays themselves from 13.4 % to 12.7 %. The test period includes the summer holidays and the autumn break, so the effect is measured on real holidays.
+- **School holidays** help a little: during the holidays the error is 13.1 % with them and 13.3 % without. In an earlier test period (July – early November), the gain was larger, 13.4 % to 12.7 %. The differences between the calendar groups are small enough to change from one period to the next.
 
 `bikecast train` runs this comparison every time and saves it in `models/metrics.json`.
 
@@ -46,15 +62,15 @@ To measure what each group of features contributes, the model is retrained witho
 
 A single number hides how sure the model is, so every forecast comes with an 80 % range. Two extra LightGBM models predict the 10 % and 90 % quantiles. The map shows the range as a band around the forecast.
 
-The raw quantile models were too confident on the test period: only 74.9 % of real counts fell inside the range, and 19.5 % fell below it. The range is therefore calibrated with split-conformal prediction. On the 30 validation days, the code measures how far real counts fell outside each bound, relative to the forecast, and widens each side until exactly 10 % of hours fall outside it. The models are not trained on these validation days.
+The raw quantile models are too confident: on the test period only 72.0 % of real counts fell inside the range, and 20.7 % fell below it. The range is therefore calibrated with split-conformal prediction. On the 30 validation days before the test period, the code measures how far real counts fell outside each bound, relative to the forecast, and widens each side until exactly 10 % of hours fall outside it. The models are not trained on these validation days.
 
 | | Inside the range | Below | Above | Average width |
 |---|---:|---:|---:|---:|
-| Quantile models | 74.9 % | 19.5 % | 5.7 % | 41 % of traffic |
-| **Calibrated** | **84.1 %** | **11.5 %** | **4.4 %** | **51 % of traffic** |
+| Quantile models | 72.0 % | 20.7 % | 7.3 % | 40 % of traffic |
+| **Calibrated** | **75.6 %** | **17.5 %** | **6.9 %** | **43 % of traffic** |
 | Target | 80 % | 10 % | 10 % | |
 
-After calibration the range errs on the safe side. It is least reliable in rain, where it contains 72.6 % of counts. The forecast log also checks the range on live forecasts.
+Calibration helps, but it does not reach the target in this run. The validation days fall in July, when the raw range happened to be almost right, so the correction learned there is too small for the autumn. In an earlier run, with validation days in June, the calibrated range contained 84.1 %. The range is least reliable in rain, where it contains 58.6 % of counts. The forecast log also checks the range on live forecasts.
 
 ## What drives cycling in Freiburg
 
@@ -74,7 +90,7 @@ Thirteen years of hourly counts also tell a story. The charts are made by [`anal
 - light rain: 20 % fewer
 - heavy rain: 28 % fewer
 
-Even in heavy rain, about three quarters of the usual cyclists still ride. Rainy hours are also where the model is least accurate (22.4 % error, against 11.4 % for dry hours).
+Even in heavy rain, about three quarters of the usual cyclists still ride. Rainy hours are also where the model is least accurate (26.2 % error, against 12.4 % for dry hours).
 
 ![Change in cyclists by rain intensity](docs/figures/rain.png)
 
@@ -162,6 +178,7 @@ The tests run on synthetic data and need no network. They cover:
 - outage removal
 - that the lag features never look less than four days back
 - the time split
+- the backtest with forecast weather
 - the forecast horizon
 - scoring of logged forecasts
 - the API
@@ -173,7 +190,7 @@ GitHub Actions runs them on every push.
 ```
 src/bikecast/
 ├── ingest.py      download and clean the counts
-├── weather.py     Open-Meteo history and forecast
+├── weather.py     Open-Meteo history, forecast and past forecasts
 ├── features.py    calendar, weather and lag features
 ├── train.py       baselines, LightGBM, evaluation
 ├── predict.py     forecasts, forecast log and live scoring
@@ -190,12 +207,13 @@ tests/
 
 - **University terms** are not a feature yet. The university does not publish its lecture periods in a machine-readable form.
 - **One weather point** is used for the whole city. That is fine for the city centre, less so for the stations in the surrounding villages.
-- **Calibration period.** The range is calibrated on the 30 days before the test period, in early summer. A longer or rolling calibration window would follow the seasons better.
+- **Calibration period.** The range is calibrated on only 30 days, so how well it fits depends on the season (75.6 % to 84.1 % coverage in two runs). A longer calibration window, or one calibrated with forecast weather, would be more stable.
+- **Rain forecasts.** With forecast weather, rainy hours are the largest source of error. Using the forecast probability of rain, not only the amount, could help.
 
 ## Data and licences
 
 - Bicycle counts: City of Freiburg im Breisgau, Eco-Counter stations, via [MobiData BW](https://mobidata-bw.de/), [Datenlizenz Deutschland – Namensnennung 2.0](https://www.govdata.de/dl-de/by-2-0).
-- Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
+- Weather: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0), including its previous runs API for past forecasts.
 - School holidays: [OpenHolidays API](https://www.openholidaysapi.org/).
 - Map tiles: © OpenStreetMap contributors.
 

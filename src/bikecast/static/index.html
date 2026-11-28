@@ -121,8 +121,9 @@ const TEXT = {
     methods: {
       "same hour last week": "Gleiche Stunde letzte Woche",
       "mean of last 4 weeks": "Mittel der letzten 4 Wochen",
-      "LightGBM": "LightGBM-Modell",
+      "LightGBM": "LightGBM, gemessenes Wetter",
     },
+    withForecast: (d) => `LightGBM, Wettervorhersage von ${d === 1 ? "1 Tag" : d + " Tagen"} vorher`,
     live: (n) => `LightGBM, echte Prognosen (${n} h)`,
     footer: "Zähldaten: Eco-Counter-Zählstellen der Stadt Freiburg über MobiData BW (dl-de/by-2-0). " +
       "Wetter: Open-Meteo. Karte: © OpenStreetMap-Mitwirkende.",
@@ -157,8 +158,9 @@ const TEXT = {
     methods: {
       "same hour last week": "Same hour last week",
       "mean of last 4 weeks": "Mean of the last 4 weeks",
-      "LightGBM": "LightGBM model",
+      "LightGBM": "LightGBM, measured weather",
     },
+    withForecast: (d) => `LightGBM, weather forecast ${d} day${d === 1 ? "" : "s"} ahead`,
     live: (n) => `LightGBM, live forecasts (${n} h)`,
     footer: "Counts: Eco-Counter stations of the City of Freiburg via MobiData BW (dl-de/by-2-0). " +
       "Weather: Open-Meteo. Map: © OpenStreetMap contributors.",
@@ -307,6 +309,10 @@ function renderMetrics(m) {
   for (const [key, v] of Object.entries(e.hourly)) {
     rows += `<tr><td>${t().methods[key] || key}</td><td class="num">${pct(v.wape)}</td>` +
             `<td class="num">${pct(e.daily_wape[key])}</td></tr>`;
+  }
+  for (const [key, v] of Object.entries(e.forecast_weather || {})) {
+    rows += `<tr><td>${t().withForecast(parseInt(key, 10))}</td>` +
+            `<td class="num">${pct(v.wape)}</td><td class="num">${pct(v.daily_wape)}</td></tr>`;
   }
   if (m.live) {
     rows += `<tr><td>${t().live(num(m.live.hours_scored))}</td>` +

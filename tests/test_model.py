@@ -101,6 +101,40 @@ def test_crossing_quantiles_are_put_in_order():
     assert hi.tolist() == [10.0, 1.0]
 
 
+class RainSensitive:
+    """Stands in for a model: fewer bikes the more rain is in the features."""
+
+    def __init__(self, base: float):
+        self.base = base
+
+    def predict(self, x: pd.DataFrame) -> np.ndarray:
+        return self.base * (1 - x["precip"].clip(0, 0.9).to_numpy())
+
+
+def test_backtest_with_forecast_weather(trained):
+    counts, weather, sites, school = trained
+    table = features.build(counts, counts, weather, school, [1, 2]).dropna(subset=["lag_168"])
+    test = table[table["timestamp"] >= pd.Timestamp("2026-06-20", tz="UTC")]
+    models = {"median": RainSensitive(100), "lower": RainSensitive(80),
+              "upper": RainSensitive(120)}
+    offsets = {"lower": 0.0, "upper": 0.0}
+    hours = weather[weather["timestamp"] >= pd.Timestamp("2026-06-25", tz="UTC")]
+    exact = hours.assign(lead_days=1)
+    wrong = hours.assign(lead_days=2, precip=0.5)
+
+    result = train.evaluate_forecast_weather(test, weather, pd.concat([exact, wrong]),
+                                             models, offsets)
+
+    # Only hours with a past forecast are compared.
+    one, two = result["1 day ahead"], result["2 day ahead"]
+    assert one["hours"] == (test["timestamp"] >= hours["timestamp"].min()).sum()
+    # A forecast equal to the measured weather gives the same error...
+    assert one["wape"] == pytest.approx(one["wape_measured_weather"])
+    # ...and a wrong one is used in place of the measured weather.
+    assert two["wape"] != pytest.approx(two["wape_measured_weather"])
+    assert train.evaluate_forecast_weather(test, weather, None, models, offsets) is None
+
+
 def test_logged_forecasts_are_scored_once_counts_arrive(trained):
     counts, weather, sites, school = trained
     issued = pd.Timestamp("2026-06-28 00:00", tz="UTC")

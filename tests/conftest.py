@@ -45,6 +45,8 @@ def data_home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "WEATHER_FILE", tmp_path / "data" / "weather.parquet")
     monkeypatch.setattr(config, "SCHOOL_HOLIDAYS_FILE",
                         tmp_path / "data" / "school_holidays.parquet")
+    monkeypatch.setattr(config, "PAST_FORECASTS_FILE",
+                        tmp_path / "data" / "weather_past_forecasts.parquet")
     monkeypatch.setattr(config, "MODEL_FILE", tmp_path / "models" / "model.txt")
     monkeypatch.setattr(config, "METRICS_FILE", tmp_path / "models" / "metrics.json")
     monkeypatch.setattr(config, "QUANTILE_FILES", {

@@ -2,17 +2,22 @@
 
 History comes from the reanalysis archive, which lags a few days behind; the
 forecast endpoint fills the gap (``past_days``) and covers the next days.
+Forecasts made one and two days ahead are kept separately, to test the model
+with the weather it would really have been given.
 All timestamps are UTC.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import date, timedelta
 
 import httpx
 import pandas as pd
 
 from . import config
+
+log = logging.getLogger(__name__)
 
 VARIABLES = ["temperature_2m", "precipitation", "wind_speed_10m"]
 COLUMNS = {"temperature_2m": "temp", "precipitation": "precip", "wind_speed_10m": "wind"}
@@ -53,6 +58,60 @@ def fetch_forecast(client: httpx.Client, *, past_days: int = 10, days: int = 3) 
     return _get(client, config.WEATHER_FORECAST_URL, past_days=past_days, forecast_days=days)
 
 
+LEAD_DAYS = (1, 2)
+PAST_FORECAST_DAYS = 200
+
+
+def parse_past_forecasts(payload: dict) -> pd.DataFrame:
+    """One row per hour and lead time: the weather as forecast ``lead_days`` earlier."""
+    hourly = payload["hourly"]
+    stamps = pd.to_datetime(hourly["time"]).tz_localize("UTC")
+    parts = []
+    for lead in LEAD_DAYS:
+        part = pd.DataFrame({"timestamp": stamps, "lead_days": lead})
+        for variable, column in COLUMNS.items():
+            part[column] = hourly[f"{variable}_previous_day{lead}"]
+        parts.append(part.dropna(subset=list(COLUMNS.values()), how="all"))
+    return pd.concat(parts, ignore_index=True)
+
+
+def fetch_past_forecasts(client: httpx.Client, start: date, end: date) -> pd.DataFrame:
+    """Forecasts made one and two days before each hour (Open-Meteo previous runs)."""
+    names = [f"{v}_previous_day{lead}" for lead in LEAD_DAYS for v in VARIABLES]
+    res = client.get(config.WEATHER_PREVIOUS_RUNS_URL, params={
+        "latitude": config.LATITUDE,
+        "longitude": config.LONGITUDE,
+        "hourly": ",".join(names),
+        "timezone": "GMT",
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+    })
+    res.raise_for_status()
+    return parse_past_forecasts(res.json())
+
+
+def update_past_forecasts(client: httpx.Client, today: date) -> pd.DataFrame | None:
+    """Keep the past forecasts for the last ``PAST_FORECAST_DAYS`` days.
+
+    They are only used to evaluate the model, so a failed download is logged and
+    the daily update carries on.
+    """
+    try:
+        fresh = fetch_past_forecasts(client, today - timedelta(days=PAST_FORECAST_DAYS),
+                                     today - timedelta(days=1))
+    except httpx.HTTPError as err:
+        log.warning("past weather forecasts not updated: %s", err)
+        return None
+    frames = [fresh]
+    if config.PAST_FORECASTS_FILE.exists():
+        frames.insert(0, pd.read_parquet(config.PAST_FORECASTS_FILE))
+    past = pd.concat(frames, ignore_index=True)
+    past = past.drop_duplicates(["timestamp", "lead_days"], keep="last")
+    past = past.sort_values(["lead_days", "timestamp"]).reset_index(drop=True)
+    past.to_parquet(config.PAST_FORECASTS_FILE, index=False)
+    return past
+
+
 def merge(*frames: pd.DataFrame | None) -> pd.DataFrame:
     """Combine weather tables; for the same hour, a later argument wins."""
     df = pd.concat([f for f in frames if f is not None], ignore_index=True)
@@ -73,6 +132,7 @@ def update(start: date | None = None, today: date | None = None) -> pd.DataFrame
     with httpx.Client(timeout=120) as client:
         history = fetch_history(client, start, today - timedelta(days=1))
         recent = fetch_forecast(client)
+        update_past_forecasts(client, today)
 
     # Priority: fresh archive > fresh forecast > what was stored before.
     weather = merge(stored, recent, history)

@@ -17,6 +17,8 @@ COUNTS_FILE = DATA_DIR / "counts.parquet"
 SITES_FILE = DATA_DIR / "sites.parquet"
 WEATHER_FILE = DATA_DIR / "weather.parquet"
 SCHOOL_HOLIDAYS_FILE = DATA_DIR / "school_holidays.parquet"
+# Weather as it was forecast one and two days ahead, for an honest backtest.
+PAST_FORECASTS_FILE = DATA_DIR / "weather_past_forecasts.parquet"
 MODEL_FILE = MODEL_DIR / "model.txt"
 QUANTILE_FILES = {"lower": MODEL_DIR / "model_q10.txt", "upper": MODEL_DIR / "model_q90.txt"}
 INTERVAL_FILE = MODEL_DIR / "interval.json"
@@ -40,3 +42,4 @@ LATITUDE = 47.995
 LONGITUDE = 7.85
 WEATHER_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 WEATHER_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"

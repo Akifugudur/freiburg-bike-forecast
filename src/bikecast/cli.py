@@ -24,7 +24,7 @@ def cmd_train(_: argparse.Namespace) -> None:
 
     metrics = train.run()
     keys = ("test_period", "hourly", "daily_wape", "model_wape_by_school", "ablation",
-            "interval")
+            "interval", "forecast_weather")
     print(json.dumps({k: metrics[k] for k in keys}, indent=2))
 
 
