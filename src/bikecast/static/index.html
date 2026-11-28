@@ -101,8 +101,9 @@ const TEXT = {
     forecast: "Prognose",
     range: "80-%-Bereich",
     rangeNote: (cov, width) =>
-      `Der 80-%-Bereich um die Prognose enthielt im Testzeitraum ${cov} der tatsächlichen Werte ` +
-      `(Ziel: 80 %). Er ist im Mittel ${width} des Verkehrs breit.`,
+      `Mit der Wettervorhersage von 1 Tag vorher enthielt der 80-%-Bereich im Testzeitraum ${cov} ` +
+      `der tatsächlichen Werte (Ziel: 80 %). Er ist im Mittel ${width} des Verkehrs breit und ` +
+      "wird täglich an den letzten 30 Tagen neu ausgerichtet.",
     liveRange: (cov) => `Echte Prognosen: ${cov} der Werte lagen im 80-%-Bereich.`,
     issued: (d) => `Prognose vom ${d}`,
     noForecast: "Noch keine Prognose",
@@ -138,8 +139,9 @@ const TEXT = {
     forecast: "forecast",
     range: "80 % range",
     rangeNote: (cov, width) =>
-      `In the test period, the 80 % range around the forecast contained ${cov} of the real counts ` +
-      `(target: 80 %). On average it is ${width} of the traffic wide.`,
+      `With the weather forecast from 1 day ahead, the 80 % range contained ${cov} of the real ` +
+      `counts in the test period (target: 80 %). On average it is ${width} of the traffic wide, ` +
+      "and it is recalibrated every day on the last 30 days.",
     liveRange: (cov) => `Live forecasts: ${cov} of counts fell inside the 80 % range.`,
     issued: (d) => `Forecast made ${d}`,
     noForecast: "No forecast yet",
@@ -321,7 +323,8 @@ function renderMetrics(m) {
   document.getElementById("eval").innerHTML = rows;
 
   const notes = [];
-  const iv = e.interval && e.interval.calibrated;
+  const realistic = e.forecast_weather && e.forecast_weather["1 day ahead"];
+  const iv = realistic && realistic.interval.calibrated;
   if (iv) notes.push(t().rangeNote(pct(iv.coverage), pct(iv.relative_width)));
   if (m.live && m.live.coverage != null) notes.push(t().liveRange(pct(m.live.coverage)));
   document.getElementById("range-note").textContent = notes.join(" ");

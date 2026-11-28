@@ -125,21 +125,53 @@ def evaluate_interval(test: pd.DataFrame, lower: np.ndarray, upper: np.ndarray) 
     }
 
 
+# The range is calibrated on the most recent out-of-sample hours. A forecast can
+# only use hours whose counts were already published when it was made.
+CALIBRATION_DAYS = 30
+CALIBRATION_DELAY = pd.Timedelta(hours=features.MIN_LAG_HOURS)
+
+
+def conformity_scores(actual: np.ndarray, median: np.ndarray, lower: np.ndarray,
+                      upper: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """How far each real count fell below the lower or above the upper bound,
+    relative to the forecast (negative when it was inside)."""
+    scale = np.maximum(median, 1.0)
+    return (lower - actual) / scale, (actual - upper) / scale
+
+
+def offsets_from_scores(below: np.ndarray, above: np.ndarray) -> dict:
+    """The offsets that would have put exactly 10 % of hours on each side."""
+    n = len(below)
+    level = min(1.0, (1 - QUANTILES["lower"]) * (n + 1) / n)
+    return {"lower": float(np.quantile(below, level)),
+            "upper": float(np.quantile(above, level))}
+
+
 def conformal_offsets(actual: np.ndarray, median: np.ndarray, lower: np.ndarray,
                       upper: np.ndarray) -> dict:
-    """Split-conformal calibration of the quantile range, one side at a time.
+    """Split-conformal calibration of the quantile range, one side at a time."""
+    return offsets_from_scores(*conformity_scores(actual, median, lower, upper))
 
-    On hours the models were not trained on, measure how far the real count fell
-    outside each bound, relative to the forecast. The offsets that would have put
-    exactly 10 % of hours below and 10 % above are then applied to new forecasts.
+
+def rolling_offsets(scores: pd.DataFrame, timestamps: pd.Series,
+                    days: int = CALIBRATION_DAYS) -> pd.DataFrame:
+    """Offsets for each hour, calibrated on the ``days`` before its forecast was made.
+
+    ``scores`` has columns ``timestamp``, ``below`` and ``above``. Forecasts for a
+    local day are made before it starts, when the counts of the last
+    ``CALIBRATION_DELAY`` are not yet known. Hours with no earlier scores get no
+    offset.
     """
-    scale = np.maximum(median, 1.0)
-    n = len(actual)
-    level = min(1.0, (1 - QUANTILES["lower"]) * (n + 1) / n)
-    return {
-        "lower": float(np.quantile((lower - actual) / scale, level)),
-        "upper": float(np.quantile((actual - upper) / scale, level)),
-    }
+    out = pd.DataFrame(0.0, index=timestamps.index, columns=["lower", "upper"])
+    local_day = timestamps.dt.tz_convert(config.TIMEZONE).dt.normalize()
+    for day, index in timestamps.groupby(local_day).groups.items():
+        cutoff = day.tz_convert("UTC") - CALIBRATION_DELAY
+        window = scores[(scores["timestamp"] < cutoff)
+                        & (scores["timestamp"] >= cutoff - pd.Timedelta(days=days))]
+        if len(window):
+            o = offsets_from_scores(window["below"].to_numpy(), window["above"].to_numpy())
+            out.loc[index, ["lower", "upper"]] = [o["lower"], o["upper"]]
+    return out
 
 
 def apply_offsets(median: np.ndarray, lower: np.ndarray, upper: np.ndarray, offsets: dict):
@@ -226,48 +258,101 @@ def daily_wape(rows: pd.DataFrame, prediction: np.ndarray) -> float:
     return wape(daily["count"], daily["model"])
 
 
-def evaluate_forecast_weather(test: pd.DataFrame, measured: pd.DataFrame,
-                              past: pd.DataFrame | None, models: dict,
-                              offsets: dict) -> dict | None:
-    """Test again with the weather as it was forecast one and two days ahead.
+def predict_range(models: dict, rows: pd.DataFrame):
+    """Median forecast and the raw (uncalibrated) quantile range for ``rows``."""
+    x = rows[features.FEATURES]
+    median = models["median"].predict(x)
+    lower, upper = order_interval(median, models["lower"].predict(x), models["upper"].predict(x))
+    return median, lower, upper
 
-    The test above gives the model measured weather, which it never has in real
-    use. Here each test hour gets the forecast that was available one or two days
-    before it. Only hours with such a forecast are compared, and the error with
-    measured weather on the same hours is reported alongside. Rain and dry hours
-    are still told apart by the measured rain.
+
+def with_forecast_weather(rows: pd.DataFrame, measured: pd.DataFrame,
+                          forecast: pd.DataFrame) -> pd.DataFrame:
+    """``rows`` with the weather as it was forecast instead of as it was measured."""
+    weather = merge_weather(measured, forecast.drop(columns="lead_days"))
+    return features.add_weather(rows.drop(columns=WEATHER_COLUMNS), weather)
+
+
+def backtest(split: Split, models: dict, measured: pd.DataFrame,
+             past: pd.DataFrame | None) -> tuple[dict, dict | None, dict]:
+    """Test errors and range coverage, with measured and with forecast weather.
+
+    The models were trained before the validation period, so validation and test
+    hours are both out-of-sample. Each test day's range is calibrated on the 30
+    days before its forecast was made (rolling calibration). With forecast
+    weather, the scores of both lead times are pooled, as the served forecasts
+    reach one and two days ahead. Rain and dry hours are told apart by the
+    measured rain.
+
+    Returns the range evaluation with measured weather, the evaluation with
+    forecast weather (None without past forecasts) and the offsets for serving.
     """
-    if past is None or past.empty:
-        return None
+    hours = pd.concat([split.valid, split.test], ignore_index=True)
+    is_test = (hours["timestamp"] >= split.test["timestamp"].min()).to_numpy()
+    sources = {"measured": (hours, np.ones(len(hours), dtype=bool))}
+    for lead, forecast in (past.groupby("lead_days") if past is not None else []):
+        covered = hours["timestamp"].isin(forecast["timestamp"]).to_numpy()
+        if covered[is_test].any():
+            sources[f"{lead} day ahead"] = (with_forecast_weather(hours, measured, forecast),
+                                            covered)
+
+    predictions, scores = {}, {}
+    for name, (rows, covered) in sources.items():
+        predictions[name] = predict_range(models, rows)
+        below, above = conformity_scores(rows["count"].to_numpy(), *predictions[name])
+        scores[name] = pd.DataFrame({"timestamp": rows["timestamp"], "below": below,
+                                     "above": above})[covered]
+    leads = [name for name in sources if name != "measured"]
+    serving = pd.concat([scores[n] for n in leads]) if leads else scores["measured"]
+    fixed = offsets_from_scores(scores["measured"]["below"].to_numpy()[~is_test],
+                                scores["measured"]["above"].to_numpy()[~is_test])
+
     results = {}
-    for lead, forecast in past.groupby("lead_days"):
-        covered = test["timestamp"].isin(forecast["timestamp"]).to_numpy()
-        if not covered.any():
-            continue
-        rows = test[covered]
-        weather = merge_weather(measured, forecast.drop(columns="lead_days"))
-        rebuilt = features.add_weather(rows.drop(columns=WEATHER_COLUMNS), weather)
-        x = rebuilt[features.FEATURES]
-        median = models["median"].predict(x)
-        lower, upper = apply_offsets(median, models["lower"].predict(x),
-                                     models["upper"].predict(x), offsets)
-        with_measured = models["median"].predict(rows[features.FEATURES])
-        rainy = (rows["precip"] >= 0.5).to_numpy()
-        results[f"{lead} day ahead"] = {
-            "hours": int(covered.sum()),
-            "wape": wape(rows["count"], median),
-            "wape_measured_weather": wape(rows["count"], with_measured),
-            "daily_wape": daily_wape(rows, median),
-            "daily_wape_measured_weather": daily_wape(rows, with_measured),
-            "wape_rain": wape(rows.loc[rainy, "count"], median[rainy]) if rainy.any() else None,
-            "wape_rain_measured_weather": (wape(rows.loc[rainy, "count"], with_measured[rainy])
-                                           if rainy.any() else None),
-            "interval": evaluate_interval(rows, lower, upper),
+    for name, (_, covered) in sources.items():
+        mask = is_test & covered
+        test = hours[mask]  # measured weather, for the rain split
+        median, lower, upper = (a[mask] for a in predictions[name])
+        rolling = rolling_offsets(scores["measured"] if name == "measured" else serving,
+                                  test["timestamp"])
+        rolled = {"lower": rolling["lower"].to_numpy(), "upper": rolling["upper"].to_numpy()}
+        rainy = (test["precip"] >= 0.5).to_numpy()
+        results[name] = {
+            "hours": int(mask.sum()),
+            "wape": wape(test["count"], median),
+            "daily_wape": daily_wape(test, median),
+            "wape_rain": wape(test.loc[rainy, "count"], median[rainy]) if rainy.any() else None,
+            "interval": {
+                "quantile models": evaluate_interval(test, lower, upper),
+                "fixed calibration": evaluate_interval(
+                    test, *apply_offsets(median, lower, upper, fixed)),
+                "calibrated": evaluate_interval(
+                    test, *apply_offsets(median, lower, upper, rolled)),
+            },
         }
-        log.info("weather forecast %d day ahead: WAPE %.4f (measured weather %.4f)",
-                 lead, results[f"{lead} day ahead"]["wape"],
-                 results[f"{lead} day ahead"]["wape_measured_weather"])
-    return results or None
+
+    measured_result = results.pop("measured")
+    for name, result in results.items():
+        # The same hours with measured weather, for comparison.
+        mask = is_test & sources[name][1]
+        test = hours[mask]
+        median = predictions["measured"][0][mask]
+        rainy = (test["precip"] >= 0.5).to_numpy()
+        result["wape_measured_weather"] = wape(test["count"], median)
+        result["daily_wape_measured_weather"] = daily_wape(test, median)
+        result["wape_rain_measured_weather"] = (
+            wape(test.loc[rainy, "count"], median[rainy]) if rainy.any() else None)
+        log.info("weather forecast %s: WAPE %.4f (measured %.4f), range covers %.3f",
+                 name, result["wape"], result["wape_measured_weather"],
+                 result["interval"]["calibrated"]["coverage"])
+
+    latest = serving[serving["timestamp"] > serving["timestamp"].max()
+                     - pd.Timedelta(days=CALIBRATION_DAYS)]
+    offsets = offsets_from_scores(latest["below"].to_numpy(), latest["above"].to_numpy())
+    interval = measured_result["interval"] | {
+        "offsets": offsets,
+        "calibrated_on": "forecast weather" if leads else "measured weather",
+    }
+    return interval, results or None, offsets
 
 
 def run() -> dict:
@@ -297,34 +382,20 @@ def run() -> dict:
     metrics["ablation"] = ablation(split, metrics["hourly"]["LightGBM"]["wape"], holiday)
 
     # A range around the forecast: the 10 % and 90 % quantiles.
-    test_bounds, valid_bounds, rounds = {}, {}, {}
+    rounds = {}
     test_models = {"median": model}
     for name, alpha in QUANTILES.items():
-        q_model = fit(split.train, split.valid, params=quantile_params(alpha))
-        test_models[name] = q_model
-        test_bounds[name] = q_model.predict(split.test[features.FEATURES])
-        valid_bounds[name] = q_model.predict(split.valid[features.FEATURES])
-        rounds[name] = q_model.best_iteration or 1000
-
-    raw = order_interval(prediction, test_bounds["lower"], test_bounds["upper"])
-    offsets = conformal_offsets(split.valid["count"].to_numpy(),
-                                model.predict(split.valid[features.FEATURES]),
-                                valid_bounds["lower"], valid_bounds["upper"])
-    calibrated = apply_offsets(prediction, test_bounds["lower"], test_bounds["upper"], offsets)
-    metrics["interval"] = {
-        "quantile models": evaluate_interval(split.test, *raw),
-        "calibrated": evaluate_interval(split.test, *calibrated),
-        "offsets": offsets,
-    }
-    log.info("80 %% range covers %.1f %% of test hours (%.1f %% before calibration)",
-             100 * metrics["interval"]["calibrated"]["coverage"],
-             100 * metrics["interval"]["quantile models"]["coverage"])
+        test_models[name] = fit(split.train, split.valid, params=quantile_params(alpha))
+        rounds[name] = test_models[name].best_iteration or 1000
 
     past = None
     if config.PAST_FORECASTS_FILE.exists():
         past = pd.read_parquet(config.PAST_FORECASTS_FILE)
-    metrics["forecast_weather"] = evaluate_forecast_weather(
-        split.test, pd.read_parquet(config.WEATHER_FILE), past, test_models, offsets)
+    metrics["interval"], metrics["forecast_weather"], offsets = backtest(
+        split, test_models, pd.read_parquet(config.WEATHER_FILE), past)
+    log.info("80 %% range covers %.1f %% of test hours (%.1f %% with fixed calibration)",
+             100 * metrics["interval"]["calibrated"]["coverage"],
+             100 * metrics["interval"]["fixed calibration"]["coverage"])
 
     # The served models see all data, including the test period.
     config.MODEL_DIR.mkdir(parents=True, exist_ok=True)

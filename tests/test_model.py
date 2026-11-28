@@ -114,25 +114,45 @@ class RainSensitive:
 def test_backtest_with_forecast_weather(trained):
     counts, weather, sites, school = trained
     table = features.build(counts, counts, weather, school, [1, 2]).dropna(subset=["lag_168"])
-    test = table[table["timestamp"] >= pd.Timestamp("2026-06-20", tz="UTC")]
+    split = train.time_split(table, test_days=10, valid_days=10)
     models = {"median": RainSensitive(100), "lower": RainSensitive(80),
               "upper": RainSensitive(120)}
-    offsets = {"lower": 0.0, "upper": 0.0}
-    hours = weather[weather["timestamp"] >= pd.Timestamp("2026-06-25", tz="UTC")]
+    hours = weather[weather["timestamp"] >= split.test["timestamp"].min() - pd.Timedelta(days=3)]
     exact = hours.assign(lead_days=1)
     wrong = hours.assign(lead_days=2, precip=0.5)
 
-    result = train.evaluate_forecast_weather(test, weather, pd.concat([exact, wrong]),
-                                             models, offsets)
+    interval, result, offsets = train.backtest(split, models, weather,
+                                               pd.concat([exact, wrong]))
 
-    # Only hours with a past forecast are compared.
     one, two = result["1 day ahead"], result["2 day ahead"]
-    assert one["hours"] == (test["timestamp"] >= hours["timestamp"].min()).sum()
+    assert one["hours"] == len(split.test)
     # A forecast equal to the measured weather gives the same error...
     assert one["wape"] == pytest.approx(one["wape_measured_weather"])
     # ...and a wrong one is used in place of the measured weather.
     assert two["wape"] != pytest.approx(two["wape_measured_weather"])
-    assert train.evaluate_forecast_weather(test, weather, None, models, offsets) is None
+    assert set(interval) >= {"quantile models", "fixed calibration", "calibrated", "offsets"}
+    assert set(offsets) == {"lower", "upper"}
+
+    interval, result, _ = train.backtest(split, models, weather, None)
+    assert result is None
+    assert interval["calibrated_on"] == "measured weather"
+
+
+def test_rolling_calibration_follows_recent_errors_and_never_looks_ahead():
+    stamps = pd.date_range("2026-09-01", "2026-10-31 23:00", freq="h", tz="UTC")
+    # The range is fine in September and far too narrow in October.
+    october = (stamps >= pd.Timestamp("2026-10-01", tz="UTC"))
+    scores = pd.DataFrame({"timestamp": stamps,
+                           "below": np.where(october, 0.5, -0.1),
+                           "above": np.where(october, 0.5, -0.1)})
+    targets = pd.Series(pd.to_datetime(["2026-10-03 12:00", "2026-10-31 12:00"], utc=True))
+
+    offsets = train.rolling_offsets(scores, targets)
+
+    # On 3 October the October errors were not yet published: no widening.
+    assert offsets.loc[0, "lower"] == pytest.approx(-0.1)
+    # By the end of October the range has caught up.
+    assert offsets.loc[1, "lower"] == pytest.approx(0.5)
 
 
 def test_logged_forecasts_are_scored_once_counts_arrive(trained):

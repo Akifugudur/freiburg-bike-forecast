@@ -32,9 +32,9 @@ The table above gives the model the weather that was actually measured. In real 
 
 | Weather given to the model | Hourly WAPE | Daily WAPE | Rainy hours | Inside 80 % range |
 |---|---:|---:|---:|---:|
-| Measured | 12.9 % | 7.7 % | 26.2 % | 75.6 % |
-| Forecast 1 day ahead | 13.9 % | 8.8 % | 42.4 % | 73.9 % |
-| Forecast 2 days ahead | 13.5 % | 8.3 % | 37.2 % | 75.3 % |
+| Measured | 12.9 % | 7.7 % | 26.2 % | 77.9 % |
+| Forecast 1 day ahead | 13.9 % | 8.8 % | 42.4 % | 76.9 % |
+| Forecast 2 days ahead | 13.5 % | 8.3 % | 37.2 % | 77.7 % |
 
 - **The realistic error is about 1 point higher**: 13.5–13.9 % instead of 12.9 %. It is still far below the 20.2 % of "same hour last week".
 - **Rain suffers most.** On rainy hours the error rises from 26 % to 37–42 %, because a forecast often misses when and where a shower falls. On dry hours it rises only from 12.4 % to 12.6–12.9 %. Rainy hours are few, so the two add up to about the same share of the overall loss.
@@ -62,15 +62,22 @@ To measure what each group of features contributes, the model is retrained witho
 
 A single number hides how sure the model is, so every forecast comes with an 80 % range. Two extra LightGBM models predict the 10 % and 90 % quantiles. The map shows the range as a band around the forecast.
 
-The raw quantile models are too confident: on the test period only 72.0 % of real counts fell inside the range, and 20.7 % fell below it. The range is therefore calibrated with split-conformal prediction. On the 30 validation days before the test period, the code measures how far real counts fell outside each bound, relative to the forecast, and widens each side until exactly 10 % of hours fall outside it. The models are not trained on these validation days.
+The raw quantile models are too confident: on the test period only 72.0 % of real counts fell inside the range, and 20.7 % fell below it. The range is therefore calibrated with conformal prediction. On hours the models were not trained on, the code measures how far real counts fell outside each bound, relative to the forecast, and widens each side until 10 % of those hours fall outside it.
 
-| | Inside the range | Below | Above | Average width |
+The first version calibrated once, on the 30 days before the test period. How well that worked depended on the season: 84.1 % coverage in one run, 75.6 % in the next, when the 30 days fell in July and the correction did not fit the autumn. The range is now **recalibrated every day on the most recent 30 days**:
+
+- In the backtest, the range for each test day uses only the hours that were already published when its forecast was made, that is, at least four days earlier.
+- The errors are measured with the weather forecast, not the measured weather, because the served forecasts only have the forecast.
+- The daily job does the same: the range served tomorrow is calibrated on the last 30 days of the test period.
+
+| Calibration | Inside the range | Below | Above | Average width |
 |---|---:|---:|---:|---:|
-| Quantile models | 72.0 % | 20.7 % | 7.3 % | 40 % of traffic |
-| **Calibrated** | **75.6 %** | **17.5 %** | **6.9 %** | **43 % of traffic** |
+| none (quantile models) | 70.3 % | 22.5 % | 7.2 % | 39 % of traffic |
+| once, on 30 days before the test | 73.9 % | 19.3 % | 6.8 % | 42 % of traffic |
+| **rolling, last 30 days** | **76.9 %** | **13.6 %** | **9.5 %** | **45 % of traffic** |
 | Target | 80 % | 10 % | 10 % | |
 
-Calibration helps, but it does not reach the target in this run. The validation days fall in July, when the raw range happened to be almost right, so the correction learned there is too small for the autumn. In an earlier run, with validation days in June, the calibrated range contained 84.1 %. The range is least reliable in rain, where it contains 58.6 % of counts. The forecast log also checks the range on live forecasts.
+All rows use the weather forecast from one day ahead. Rolling calibration brings the upper side to the target and shrinks the gap at the lower side from 9 to under 4 points, for a range only 3 points wider. It still falls short in rain (50.5 % coverage), when traffic drops more than the forecast weather suggests. The forecast log also checks the range on live forecasts.
 
 ## What drives cycling in Freiburg
 
@@ -207,7 +214,7 @@ tests/
 
 - **University terms** are not a feature yet. The university does not publish its lecture periods in a machine-readable form.
 - **One weather point** is used for the whole city. That is fine for the city centre, less so for the stations in the surrounding villages.
-- **Calibration period.** The range is calibrated on only 30 days, so how well it fits depends on the season (75.6 % to 84.1 % coverage in two runs). A longer calibration window, or one calibrated with forecast weather, would be more stable.
+- **Range in rain.** The rolling calibration treats all hours alike, so the range is much too narrow in rain (50.5 % coverage) and close to the target in dry weather (78.4 %). Calibrating rainy and dry hours separately would fix part of that.
 - **Rain forecasts.** With forecast weather, rainy hours are the largest source of error. Using the forecast probability of rain, not only the amount, could help.
 
 ## Data and licences
