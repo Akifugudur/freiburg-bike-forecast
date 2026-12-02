@@ -11,7 +11,7 @@ from datetime import date
 import httpx
 import pandas as pd
 
-from . import config
+from . import config, http
 
 URL = "https://openholidaysapi.org/SchoolHolidays"
 
@@ -35,7 +35,7 @@ def fetch(client: httpx.Client, start: date, end: date) -> pd.DataFrame:
     year = start.year
     while year <= end.year:
         last = min(year + 2, end.year)
-        res = client.get(URL, params={
+        res = http.get(client, URL, params={
             "countryIsoCode": "DE",
             "subdivisionCode": config.SCHOOL_HOLIDAY_REGION,
             "languageIsoCode": "DE",

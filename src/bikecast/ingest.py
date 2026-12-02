@@ -16,7 +16,7 @@ from datetime import date
 import httpx
 import pandas as pd
 
-from . import config
+from . import config, http
 
 log = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ def drop_outages(counts: pd.DataFrame, *, min_hours: int = 20) -> pd.DataFrame:
 
 
 def _fetch(client: httpx.Client, url: str) -> bytes | None:
-    res = client.get(url)
+    res = http.get(client, url)
     if res.status_code == 404:
         return None
     res.raise_for_status()

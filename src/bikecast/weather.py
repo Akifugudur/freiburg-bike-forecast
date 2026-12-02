@@ -15,7 +15,7 @@ from datetime import date, timedelta
 import httpx
 import pandas as pd
 
-from . import config
+from . import config, http
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ def _to_frame(payload: dict) -> pd.DataFrame:
 
 
 def _get(client: httpx.Client, url: str, **params) -> pd.DataFrame:
-    res = client.get(url, params={
+    res = http.get(client, url, params={
         "latitude": config.LATITUDE,
         "longitude": config.LONGITUDE,
         "hourly": ",".join(VARIABLES),
@@ -78,7 +78,7 @@ def parse_past_forecasts(payload: dict) -> pd.DataFrame:
 def fetch_past_forecasts(client: httpx.Client, start: date, end: date) -> pd.DataFrame:
     """Forecasts made one and two days before each hour (Open-Meteo previous runs)."""
     names = [f"{v}_previous_day{lead}" for lead in LEAD_DAYS for v in VARIABLES]
-    res = client.get(config.WEATHER_PREVIOUS_RUNS_URL, params={
+    res = http.get(client, config.WEATHER_PREVIOUS_RUNS_URL, params={
         "latitude": config.LATITUDE,
         "longitude": config.LONGITUDE,
         "hourly": ",".join(names),
@@ -93,21 +93,26 @@ def fetch_past_forecasts(client: httpx.Client, start: date, end: date) -> pd.Dat
 def update_past_forecasts(client: httpx.Client, today: date) -> pd.DataFrame | None:
     """Keep the past forecasts for the last ``PAST_FORECAST_DAYS`` days.
 
-    They are only used to evaluate the model, so a failed download is logged and
-    the daily update carries on.
+    When some are stored, only the last two weeks are fetched again. They are
+    only used to evaluate the model, so a failed download is logged and the
+    daily update carries on with what is stored.
     """
+    stored = None
+    start = today - timedelta(days=PAST_FORECAST_DAYS)
+    if config.PAST_FORECASTS_FILE.exists():
+        stored = pd.read_parquet(config.PAST_FORECASTS_FILE)
+        start = max(start, (stored["timestamp"].max() - pd.Timedelta(days=14)).date())
     try:
-        fresh = fetch_past_forecasts(client, today - timedelta(days=PAST_FORECAST_DAYS),
-                                     today - timedelta(days=1))
+        fresh = fetch_past_forecasts(client, start, today - timedelta(days=1))
     except httpx.HTTPError as err:
         log.warning("past weather forecasts not updated: %s", err)
-        return None
-    frames = [fresh]
-    if config.PAST_FORECASTS_FILE.exists():
-        frames.insert(0, pd.read_parquet(config.PAST_FORECASTS_FILE))
-    past = pd.concat(frames, ignore_index=True)
+        return stored
+    past = pd.concat([stored, fresh], ignore_index=True) if stored is not None else fresh
     past = past.drop_duplicates(["timestamp", "lead_days"], keep="last")
+    cutoff = pd.Timestamp(today - timedelta(days=PAST_FORECAST_DAYS), tz="UTC")
+    past = past[past["timestamp"] >= cutoff]
     past = past.sort_values(["lead_days", "timestamp"]).reset_index(drop=True)
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     past.to_parquet(config.PAST_FORECASTS_FILE, index=False)
     return past
 

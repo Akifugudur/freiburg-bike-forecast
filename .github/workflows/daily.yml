@@ -43,6 +43,8 @@ jobs:
           for dir in snapshots forecasts; do
             if [ -d "state/$dir" ]; then cp -r "state/$dir" data/; fi
           done
+          # Past weather forecasts, so only the last two weeks are fetched again.
+          if [ -f state/weather_past_forecasts.parquet ]; then cp state/weather_past_forecasts.parquet data/; fi
 
       - name: Cache monthly source files
         uses: actions/cache@v4
@@ -71,6 +73,7 @@ jobs:
         run: |
           rm -rf state-out && mkdir state-out
           cp -r data/snapshots data/forecasts state-out/
+          if [ -f data/weather_past_forecasts.parquet ]; then cp data/weather_past_forecasts.parquet state-out/; fi
           cd state-out
           git init -q -b data
           git config user.name "github-actions[bot]"
