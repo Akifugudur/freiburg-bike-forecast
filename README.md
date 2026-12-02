@@ -1,5 +1,7 @@
 # Freiburg Bike Forecast
 
+**English** · [Deutsch](README.de.md)
+
 Hourly forecasts of bicycle traffic at the automatic counting stations in Freiburg im Breisgau, for the next 48 hours.
 
 The project downloads the city's open counting data and weather, trains a gradient-boosted model on more than ten years of hourly counts, and serves the forecasts through an API and a map. Every forecast is stored, so once the real counts are published the model is also scored on what it actually predicted.
@@ -105,7 +107,7 @@ Thirteen years of hourly counts also tell a story. The charts are made by [`anal
 - light rain: 20 % fewer
 - heavy rain: 28 % fewer
 
-Even in heavy rain, about three quarters of the usual cyclists still ride. Rainy hours are also where the model is least accurate (26.2 % error, against 12.4 % for dry hours).
+Even in heavy rain, about three quarters of the usual cyclists still ride. Rainy hours are also where the model is least accurate (26.0 % error, against 12.3 % for dry hours).
 
 ![Change in cyclists by rain intensity](docs/figures/rain.png)
 
@@ -152,7 +154,7 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
 bikecast update     # download counts (about 170 files) and weather
-bikecast train      # train, evaluate, write models/ (about 2 minutes)
+bikecast train      # train, evaluate, write models/ (a few minutes)
 bikecast forecast   # forecast the next 48 hours and score earlier forecasts
 bikecast serve      # http://127.0.0.1:8000
 bikecast export     # or: write the map and its data as a static site to site/
@@ -162,12 +164,12 @@ The map is in German by default, with an English switch.
 
 ### Daily updates
 
-The [`Daily forecast`](.github/workflows/daily.yml) workflow runs every morning at 05:30 UTC, after MobiData BW has refreshed its data. Training takes about two minutes, including the comparison runs, so the models are retrained every day instead of being stored. Each run does the following:
+The [`Daily forecast`](.github/workflows/daily.yml) workflow runs every morning at 05:30 UTC, after MobiData BW has refreshed its data. A run takes about four minutes on GitHub's runners, including the comparison runs, so the models are retrained every day instead of being stored. Each run does the following:
 
 1. Downloads the new counts and weather.
 2. Retrains the model and forecasts the next 48 hours.
 3. Publishes the map as a static site on GitHub Pages.
-4. Pushes the daily count snapshots and the forecast log to the `data` branch. This is about 20 kB a day. The branch is overwritten on every run, so the repository does not grow with every update.
+4. Pushes the daily count snapshots, the forecast log and the past weather forecasts to the `data` branch. This is about 20 kB a day. The branch is overwritten on every run, so the repository does not grow with every update.
 
 Setup for a fork: under *Settings → Pages*, set the source to *GitHub Actions*, then start the workflow once by hand under *Actions*. GitHub pauses scheduled workflows in repositories without activity for 60 days.
 
@@ -190,6 +192,7 @@ ruff check src tests
 The tests run on synthetic data and need no network. They cover:
 
 - parsing and time zones
+- retries of failed downloads
 - outage removal
 - that the lag features never look less than four days back
 - the time split
@@ -207,6 +210,7 @@ GitHub Actions runs them on every push.
 ```
 src/bikecast/
 ├── ingest.py      download and clean the counts
+├── http.py        downloads with retries
 ├── weather.py     Open-Meteo history, forecast and past forecasts
 ├── school.py      school holidays in Baden-Württemberg
 ├── features.py    calendar, weather and lag features
