@@ -10,6 +10,7 @@ is four days.
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
 import holidays
 import pandas as pd
@@ -23,12 +24,42 @@ LAGS = [MIN_LAG_HOURS, WEEK, 2 * WEEK, 3 * WEEK, 4 * WEEK]
 
 FEATURES = [
     "site_id", "hour", "dow", "month", "doy", "is_holiday", "is_school_holiday",
-    "is_christmas_break",
+    "is_christmas_break", "is_lecture_period",
     "temp", "precip", "precip_3h", "wind",
     "lag_96", "lag_168", "lag_336", "mean_4w",
 ]
 CATEGORICAL = ["site_id"]
 TARGET = "count"
+
+
+LECTURE_PERIODS_FILE = Path(__file__).parent / "data" / "lecture_periods.csv"
+
+
+@lru_cache(maxsize=1)
+def lecture_days() -> frozenset:
+    """Days in the lecture periods of the University of Freiburg, 2013–2028.
+
+    From the university's page "Semester- und Vorlesungszeiten" and its earlier
+    versions in the Internet Archive. Days after the last listed semester count
+    as lecture-free.
+    """
+    periods = pd.read_csv(LECTURE_PERIODS_FILE, parse_dates=["start", "end"])
+    days = set()
+    for p in periods.itertuples():
+        days.update(d.date() for d in pd.date_range(p.start, p.end, freq="D"))
+    return frozenset(days)
+
+
+def near_semester_change(timestamps: pd.Series, days: int = 14) -> pd.Series:
+    """True for hours within ``days`` of the first or last day of a lecture period."""
+    periods = pd.read_csv(LECTURE_PERIODS_FILE, parse_dates=["start", "end"])
+    edges = pd.concat([periods["start"], periods["end"]]).dt.date
+    near = set()
+    for edge in edges:
+        near.update((pd.Timestamp(edge) + pd.Timedelta(days=d)).date()
+                    for d in range(-days, days + 1))
+    local = timestamps.dt.tz_convert(config.TIMEZONE).dt.date
+    return local.isin(near)
 
 
 @lru_cache(maxsize=1)
@@ -43,6 +74,7 @@ def add_calendar(df: pd.DataFrame, school_days: set | None = None) -> pd.DataFra
     days = local.dt.date
     return df.assign(
         is_school_holiday=days.isin(school_days or set()).astype("int8"),
+        is_lecture_period=days.isin(lecture_days()).astype("int8"),
         hour=local.dt.hour.astype("int8"),
         dow=local.dt.day_of_week.astype("int8"),
         month=local.dt.month.astype("int8"),

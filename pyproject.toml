@@ -28,7 +28,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-bikecast = ["static/*"]
+bikecast = ["static/*", "data/*.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

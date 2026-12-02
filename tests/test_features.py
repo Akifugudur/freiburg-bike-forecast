@@ -37,6 +37,34 @@ def test_school_holidays_include_first_and_last_day_in_local_time():
     assert df["is_school_holiday"].tolist() == [0, 1, 1, 0]
 
 
+def test_lecture_periods_of_the_university():
+    df = features.add_calendar(rows_at(
+        "2026-10-18 21:59",   # Sunday 23:59 local: before the winter semester
+        "2026-10-18 22:00",   # Monday 19 October 00:00 local: first lecture day
+        "2027-02-13 12:00",   # last day
+        "2027-02-15 12:00",   # lecture-free
+        "2020-10-26 12:00",   # 2020: the pandemic moved the start to 2 November
+    ))
+
+    assert df["is_lecture_period"].tolist() == [0, 1, 1, 0, 0]
+
+
+def test_lecture_period_table_is_complete_and_ordered():
+    periods = pd.read_csv(features.LECTURE_PERIODS_FILE, parse_dates=["start", "end"])
+
+    assert len(periods) == 31  # summer 2013 to summer 2028
+    assert (periods["start"] < periods["end"]).all()
+    assert (periods["end"].iloc[:-1].to_numpy() < periods["start"].iloc[1:].to_numpy()).all()
+    assert (periods["start"].dt.day_of_week <= 1).all()  # Monday, or Tuesday after Easter
+    assert (periods["end"].dt.day_of_week == 5).all()     # always a Saturday
+
+
+def test_weeks_around_a_semester_change():
+    stamps = pd.Series(pd.to_datetime(["2026-10-05 10:00", "2026-11-01 10:00",
+                                       "2026-11-05 10:00"], utc=True))
+    assert features.near_semester_change(stamps).tolist() == [True, True, False]
+
+
 def test_lags_only_look_back_far_enough():
     counts = synthetic_counts()
     target = pd.Timestamp("2026-06-30 08:00", tz="UTC")

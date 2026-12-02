@@ -21,6 +21,7 @@ QUANTILES = {"lower": 0.1, "upper": 0.9}
 # Feature groups left out one at a time to measure what each contributes.
 ABLATIONS = {
     "without school holidays": ["is_school_holiday"],
+    "without university lecture periods": ["is_lecture_period"],
     "without public holidays and Christmas": ["is_holiday", "is_christmas_break"],
     "without weather": ["temp", "precip", "precip_3h", "wind"],
 }
@@ -234,18 +235,24 @@ def evaluate(test: pd.DataFrame, prediction: np.ndarray, names: dict[int, str]) 
     }
 
 
-def ablation(split: Split, full_wape: float, holiday: pd.Series) -> dict:
-    """Retrain without each feature group and report the test error."""
-    results = {"all features": {"wape": full_wape}}
+def ablation(split: Split, full_prediction: np.ndarray, periods: dict[str, np.ndarray]) -> dict:
+    """Retrain without each feature group and report the test error.
+
+    ``periods`` are boolean masks over the test rows, such as school holidays,
+    where a feature group should matter most; the error is reported for each.
+    """
+    def errors(prediction: np.ndarray) -> dict:
+        out = {"wape": wape(split.test["count"], prediction)}
+        for name, mask in periods.items():
+            out[f"wape_{name}"] = (wape(split.test.loc[mask, "count"], prediction[mask])
+                                   if mask.any() else None)
+        return out
+
+    results = {"all features": errors(full_prediction)}
     for label, dropped in ABLATIONS.items():
         columns = [c for c in features.FEATURES if c not in dropped]
         model = fit(split.train, split.valid, columns=columns)
-        prediction = model.predict(split.test[columns])
-        results[label] = {
-            "wape": wape(split.test["count"], prediction),
-            "wape_school_holidays": wape(split.test.loc[holiday, "count"],
-                                         prediction[holiday.values]),
-        }
+        results[label] = errors(model.predict(split.test[columns]))
         log.info("%s: WAPE %.4f", label, results[label]["wape"])
     return results
 
@@ -379,7 +386,10 @@ def run() -> dict:
         "school holidays": wape(split.test.loc[holiday, "count"], prediction[holiday.values]),
         "school days": wape(split.test.loc[~holiday, "count"], prediction[~holiday.values]),
     }
-    metrics["ablation"] = ablation(split, metrics["hourly"]["LightGBM"]["wape"], holiday)
+    metrics["ablation"] = ablation(split, prediction, {
+        "school_holidays": holiday.to_numpy(),
+        "semester_change": features.near_semester_change(split.test["timestamp"]).to_numpy(),
+    })
 
     # A range around the forecast: the 10 % and 90 % quantiles.
     rounds = {}
